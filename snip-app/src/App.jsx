@@ -1,4 +1,17 @@
-import React, { useState, useEffect, useMemo, useCallback } from "react";
+/**
+ * App.jsx — snip frontend
+ *
+ * Connects to the real url-shortener backend.
+ * All data comes from the REST API (api.js). Nothing is stored in localStorage.
+ *
+ * API surface used:
+ *   POST   /api/urls                       — create a short URL
+ *   GET    /api/users/:userId/urls         — list the user's URLs
+ *   DELETE /api/urls/:shortCode            — delete a URL
+ *   GET    /api/analytics/:shortCode       — click analytics
+ */
+
+import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import {
   ResponsiveContainer,
   AreaChart,
@@ -15,21 +28,21 @@ import {
   Plus,
   ExternalLink,
   Trash2,
-  Sparkles,
   RotateCcw,
   MousePointerClick,
   Clock,
   X,
+  RefreshCw,
+  AlertCircle,
+  Loader2,
 } from "lucide-react";
-import { storage } from "./storage";
 
-const STORAGE_KEY = "snip:app-state-v1";
-const CODE_CHARS =
-  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-const BROWSERS = ["Chrome", "Safari", "Firefox", "Edge"];
-const DEVICES = ["Desktop", "Mobile", "Tablet"];
-const COUNTRIES = ["US", "IN", "GB", "DE", "BR", "JP", "CA", "FR"];
+import * as api from "./api.js";
+import { DEFAULT_USER_ID, SHORT_BASE } from "./config.js";
 
+// ---------------------------------------------------------------------------
+// Design tokens
+// ---------------------------------------------------------------------------
 const COLORS = {
   bg: "#0E1015",
   panel: "#161920",
@@ -46,63 +59,30 @@ const COLORS = {
   ok: "#4FB587",
 };
 
-function genShortCode(existingCodes) {
-  for (let attempt = 0; attempt < 50; attempt++) {
-    let code = "";
-    for (let i = 0; i < 7; i++) {
-      code += CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)];
-    }
-    if (!existingCodes.has(code)) return code;
-  }
-  return String(Date.now().toString(36));
-}
+const mono = "'IBM Plex Mono', monospace";
+const sans = "'IBM Plex Sans', sans-serif";
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
 
 function normalizeUrl(raw) {
   const trimmed = raw.trim();
   if (!trimmed) return { ok: false, error: "Enter a URL to shorten." };
   let candidate = trimmed;
-  if (!/^https?:\/\//i.test(candidate)) {
-    candidate = "https://" + candidate;
-  }
+  if (!/^https?:\/\//i.test(candidate)) candidate = "https://" + candidate;
   try {
     const u = new URL(candidate);
-    if (!u.hostname.includes(".")) {
+    if (!u.hostname.includes("."))
       return { ok: false, error: "That doesn't look like a valid URL." };
-    }
     return { ok: true, value: candidate };
   } catch {
     return { ok: false, error: "That doesn't look like a valid URL." };
   }
 }
 
-function parseUA(ua) {
-  let browser = "Other";
-  if (/Edg\//.test(ua)) browser = "Edge";
-  else if (/Chrome\//.test(ua) && !/Chromium/.test(ua)) browser = "Chrome";
-  else if (/Firefox\//.test(ua)) browser = "Firefox";
-  else if (/Safari\//.test(ua) && !/Chrome/.test(ua)) browser = "Safari";
-  let device = "Desktop";
-  if (/iPad|Tablet/i.test(ua)) device = "Tablet";
-  else if (/Mobi|Android/i.test(ua)) device = "Mobile";
-  return { browser, device };
-}
-
-function dayKey(ts) {
-  const d = new Date(ts);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(
-    2,
-    "0"
-  )}-${String(d.getDate()).padStart(2, "0")}`;
-}
-
-function dayLabel(key) {
-  const [y, m, d] = key.split("-").map(Number);
-  const dt = new Date(y, m - 1, d);
-  return dt.toLocaleDateString(undefined, { month: "short", day: "numeric" });
-}
-
-function formatTime(ts) {
-  const d = new Date(ts);
+function formatTime(iso) {
+  const d = new Date(iso);
   return d.toLocaleString(undefined, {
     month: "short",
     day: "numeric",
@@ -111,8 +91,8 @@ function formatTime(ts) {
   });
 }
 
-function timeAgo(ts) {
-  const s = Math.floor((Date.now() - ts) / 1000);
+function timeAgo(iso) {
+  const s = Math.floor((Date.now() - new Date(iso).getTime()) / 1000);
   if (s < 60) return "just now";
   const m = Math.floor(s / 60);
   if (m < 60) return `${m}m ago`;
@@ -122,40 +102,50 @@ function timeAgo(ts) {
   return `${d}d ago`;
 }
 
-function aggregate(clicks) {
-  const now = Date.now();
-  const days = [];
-  for (let i = 13; i >= 0; i--) {
-    const ts = now - i * 24 * 60 * 60 * 1000;
-    days.push({ key: dayKey(ts), label: dayLabel(dayKey(ts)) });
-  }
-  const dayMap = {};
-  days.forEach((d) => (dayMap[d.key] = 0));
-  const byBrowser = {};
-  const byDevice = {};
-  const byCountry = {};
+/** Map backend analytics shape to chart-ready arrays */
+function adaptAnalytics(data) {
+  if (!data) return null;
 
-  clicks.forEach((c) => {
-    const k = dayKey(c.ts);
-    if (k in dayMap) dayMap[k] += 1;
-    byBrowser[c.browser] = (byBrowser[c.browser] || 0) + 1;
-    byDevice[c.device] = (byDevice[c.device] || 0) + 1;
-    byCountry[c.country] = (byCountry[c.country] || 0) + 1;
-  });
+  const overTime = (data.overTime ?? []).map((r) => ({
+    label: new Date(r.bucket).toLocaleDateString(undefined, {
+      month: "short",
+      day: "numeric",
+    }),
+    clicks: parseInt(r.click_count, 10) || 0,
+  }));
 
-  return {
-    overTime: days.map((d) => ({ label: d.label, clicks: dayMap[d.key] })),
-    byBrowser: Object.entries(byBrowser)
-      .map(([name, count]) => ({ name, count }))
-      .sort((a, b) => b.count - a.count),
-    byDevice: Object.entries(byDevice)
-      .map(([name, count]) => ({ name, count }))
-      .sort((a, b) => b.count - a.count),
-    byCountry: Object.entries(byCountry)
-      .map(([name, count]) => ({ name, count }))
-      .sort((a, b) => b.count - a.count)
-      .slice(0, 6),
-  };
+  const byBrowser = (data.byBrowser ?? []).map((r) => ({
+    name: r.dimension_value,
+    count: parseInt(r.click_count, 10) || 0,
+  }));
+
+  const byDevice = (data.byDevice ?? []).map((r) => ({
+    name: r.dimension_value,
+    count: parseInt(r.click_count, 10) || 0,
+  }));
+
+  const byCountry = (data.byCountry ?? [])
+    .map((r) => ({
+      name: r.dimension_value,
+      count: parseInt(r.click_count, 10) || 0,
+    }))
+    .slice(0, 6);
+
+  return { overTime, byBrowser, byDevice, byCountry };
+}
+
+// ---------------------------------------------------------------------------
+// Sub-components
+// ---------------------------------------------------------------------------
+
+function Spinner({ size = 14 }) {
+  return (
+    <Loader2
+      size={size}
+      color={COLORS.accentText}
+      style={{ animation: "spin 1s linear infinite" }}
+    />
+  );
 }
 
 function ChartTooltip({ active, payload, label }) {
@@ -167,7 +157,7 @@ function ChartTooltip({ active, payload, label }) {
         border: `1px solid ${COLORS.border}`,
         borderRadius: 4,
         padding: "6px 10px",
-        fontFamily: "'IBM Plex Mono', monospace",
+        fontFamily: mono,
         fontSize: 12,
         color: COLORS.text,
       }}
@@ -178,19 +168,35 @@ function ChartTooltip({ active, payload, label }) {
   );
 }
 
+// ---------------------------------------------------------------------------
+// Main App
+// ---------------------------------------------------------------------------
+
 export default function App() {
-  const [state, setState] = useState({ links: {} });
-  const [loaded, setLoaded] = useState(false);
+  const [links, setLinks] = useState([]);
+  const [loadingLinks, setLoadingLinks] = useState(true);
+  const [linksError, setLinksError] = useState("");
+
   const [urlInput, setUrlInput] = useState("");
   const [formError, setFormError] = useState("");
+  const [creating, setCreating] = useState(false);
+
   const [selected, setSelected] = useState(null);
+
+  const [analytics, setAnalytics] = useState(null);
+  const [loadingAnalytics, setLoadingAnalytics] = useState(false);
+  const [analyticsError, setAnalyticsError] = useState("");
+
   const [copiedCode, setCopiedCode] = useState("");
   const [confirmingDelete, setConfirmingDelete] = useState(null);
-  const [confirmingReset, setConfirmingReset] = useState(false);
-  const [saveError, setSaveError] = useState("");
+  const [deleting, setDeleting] = useState(false);
+
   const [isNarrow, setIsNarrow] = useState(
     typeof window !== "undefined" ? window.innerWidth < 760 : false
   );
+
+  const userId = DEFAULT_USER_ID;
+  const analyticsAbortRef = useRef(null);
 
   useEffect(() => {
     const onResize = () => setIsNarrow(window.innerWidth < 760);
@@ -198,161 +204,122 @@ export default function App() {
     return () => window.removeEventListener("resize", onResize);
   }, []);
 
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      try {
-        const res = await storage.get(STORAGE_KEY);
-        if (cancelled) return;
-        if (res && res.value) {
-          const parsed = JSON.parse(res.value);
-          setState(parsed);
-          const codes = Object.keys(parsed.links || {});
-          if (codes.length) {
-            const mostRecent = codes.sort(
-              (a, b) => parsed.links[b].createdAt - parsed.links[a].createdAt
-            )[0];
-            setSelected(mostRecent);
-          }
-        }
-      } catch {
-        // no existing state yet, start fresh
-      } finally {
-        if (!cancelled) setLoaded(true);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  const persist = useCallback(async (nextState) => {
-    setState(nextState);
+  const fetchLinks = useCallback(async () => {
+    setLoadingLinks(true);
+    setLinksError("");
     try {
-      const result = await storage.set(
-        STORAGE_KEY,
-        JSON.stringify(nextState)
+      const data = await api.listUserUrls(userId);
+      const sorted = (data.urls ?? []).sort(
+        (a, b) => new Date(b.created_at) - new Date(a.created_at)
       );
-      if (!result) throw new Error("no result");
-      setSaveError("");
-    } catch {
-      setSaveError("Couldn't save changes. They may not persist.");
+      setLinks(sorted);
+      if (sorted.length > 0) {
+        setSelected((prev) => prev ?? sorted[0].short_code);
+      }
+    } catch (err) {
+      setLinksError(err.message);
+    } finally {
+      setLoadingLinks(false);
     }
-  }, []);
+  }, [userId]);
 
-  const links = state.links || {};
-  const linkList = useMemo(
-    () => Object.values(links).sort((a, b) => b.createdAt - a.createdAt),
-    [links]
-  );
+  useEffect(() => {
+    fetchLinks();
+  }, [fetchLinks]);
 
-  const handleCreate = (e) => {
+  useEffect(() => {
+    if (!selected) {
+      setAnalytics(null);
+      return;
+    }
+
+    const token = {};
+    analyticsAbortRef.current = token;
+
+    setLoadingAnalytics(true);
+    setAnalyticsError("");
+
+    api
+      .getAnalytics(selected, 30)
+      .then((data) => {
+        if (analyticsAbortRef.current !== token) return;
+        setAnalytics(adaptAnalytics(data));
+      })
+      .catch((err) => {
+        if (analyticsAbortRef.current !== token) return;
+        setAnalyticsError(err.message);
+        setAnalytics(null);
+      })
+      .finally(() => {
+        if (analyticsAbortRef.current === token) setLoadingAnalytics(false);
+      });
+  }, [selected]);
+
+  const handleCreate = async (e) => {
     e.preventDefault();
     const result = normalizeUrl(urlInput);
     if (!result.ok) {
       setFormError(result.error);
       return;
     }
-    const code = genShortCode(new Set(Object.keys(links)));
-    const entry = {
-      shortCode: code,
-      longUrl: result.value,
-      createdAt: Date.now(),
-      clicks: [],
-    };
-    const next = { ...state, links: { ...links, [code]: entry } };
-    persist(next);
-    setUrlInput("");
+    setCreating(true);
     setFormError("");
-    setSelected(code);
-  };
-
-  const recordClick = (code) => {
-    const link = links[code];
-    if (!link) return;
-    const { browser, device } = parseUA(navigator.userAgent);
-    const click = {
-      ts: Date.now(),
-      browser,
-      device,
-      country: "Unknown",
-    };
-    const updated = { ...link, clicks: [...link.clicks, click] };
-    persist({ ...state, links: { ...links, [code]: updated } });
-    window.open(link.longUrl, "_blank", "noopener,noreferrer");
-  };
-
-  const generateSampleTraffic = (code) => {
-    const link = links[code];
-    if (!link) return;
-    const now = Date.now();
-    const sample = [];
-    const count = 24 + Math.floor(Math.random() * 20);
-    for (let i = 0; i < count; i++) {
-      const daysBack = Math.random() * 13;
-      sample.push({
-        ts: now - daysBack * 24 * 60 * 60 * 1000,
-        browser: BROWSERS[Math.floor(Math.random() * BROWSERS.length)],
-        device: DEVICES[Math.floor(Math.random() * DEVICES.length)],
-        country: COUNTRIES[Math.floor(Math.random() * COUNTRIES.length)],
-      });
+    try {
+      const record = await api.createUrl(result.value, userId);
+      setLinks((prev) => [record, ...prev]);
+      setSelected(record.short_code);
+      setUrlInput("");
+    } catch (err) {
+      setFormError(err.message);
+    } finally {
+      setCreating(false);
     }
-    const updated = {
-      ...link,
-      clicks: [...link.clicks, ...sample].sort((a, b) => a.ts - b.ts),
-    };
-    persist({ ...state, links: { ...links, [code]: updated } });
   };
 
-  const deleteLink = (code) => {
-    const next = { ...links };
-    delete next[code];
-    persist({ ...state, links: next });
-    if (selected === code) {
-      const remaining = Object.values(next).sort(
-        (a, b) => b.createdAt - a.createdAt
-      );
-      setSelected(remaining.length ? remaining[0].shortCode : null);
+  const handleDelete = async (shortCode) => {
+    setDeleting(true);
+    try {
+      await api.deleteUrl(shortCode);
+      setLinks((prev) => prev.filter((l) => l.short_code !== shortCode));
+      if (selected === shortCode) {
+        const remaining = links.filter((l) => l.short_code !== shortCode);
+        setSelected(remaining.length ? remaining[0].short_code : null);
+      }
+    } catch (err) {
+      setLinksError(err.message);
+    } finally {
+      setDeleting(false);
+      setConfirmingDelete(null);
     }
-    setConfirmingDelete(null);
   };
 
-  const resetAll = () => {
-    persist({ links: {} });
-    setSelected(null);
-    setConfirmingReset(false);
-  };
-
-  const copyCode = (code) => {
-    const text = `${code}`;
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).catch(() => {});
+  const copyUrl = (shortCode) => {
+    const url = `${SHORT_BASE}/${shortCode}`;
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(url).catch(() => {});
     }
-    setCopiedCode(code);
+    setCopiedCode(shortCode);
     setTimeout(() => setCopiedCode(""), 1400);
   };
 
-  const activeLink = selected ? links[selected] : null;
-  const analytics = useMemo(
-    () => (activeLink ? aggregate(activeLink.clicks) : null),
-    [activeLink]
+  const activeLink = useMemo(
+    () => links.find((l) => l.short_code === selected) ?? null,
+    [links, selected]
   );
 
-  if (!loaded) {
-    return (
-      <div style={styles.page}>
-        <div style={{ ...styles.emptyState, marginTop: 80 }}>
-          <div style={styles.dimText}>Loading your links…</div>
-        </div>
-      </div>
-    );
-  }
+  const totalClicks = activeLink
+    ? parseInt(activeLink.click_count ?? "0", 10)
+    : 0;
+  const last30Clicks = analytics
+    ? analytics.overTime.reduce((s, d) => s + d.clicks, 0)
+    : 0;
 
   return (
     <div style={styles.page}>
       <style>{`
         @import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap');
         * { box-sizing: border-box; }
+        @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
         .snip-scroll::-webkit-scrollbar { width: 8px; height: 8px; }
         .snip-scroll::-webkit-scrollbar-thumb { background: ${COLORS.border}; border-radius: 4px; }
         .snip-row:hover { background: ${COLORS.panelAlt}; }
@@ -372,28 +339,40 @@ export default function App() {
               <div style={styles.tagline}>shorten links, watch every click</div>
             </div>
           </div>
-          {linkList.length > 0 && (
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <span style={{ fontSize: 11, color: COLORS.textFaint, fontFamily: mono }}>
+              user: {userId}
+            </span>
             <button
               className="snip-btn"
-              onClick={() => setConfirmingReset(true)}
+              onClick={fetchLinks}
               style={styles.ghostSmallBtn}
+              disabled={loadingLinks}
+              title="Refresh links"
             >
-              <RotateCcw size={13} />
-              reset data
+              <RefreshCw
+                size={13}
+                style={loadingLinks ? { animation: "spin 1s linear infinite" } : {}}
+              />
+              refresh
             </button>
-          )}
+          </div>
         </div>
       </header>
 
-      <div style={styles.noteBar}>
-        This runs entirely in your browser as a working demo of the product
-        experience — the linked repo implements the real backend (Postgres
-        cache-aside reads, a Redis click queue, and a background analytics
-        worker). Opening a link here logs a click locally and updates the
-        charts below.
-      </div>
-
-      {saveError && <div style={styles.errorBar}>{saveError}</div>}
+      {linksError && (
+        <div style={styles.errorBar}>
+          <AlertCircle size={13} style={{ flexShrink: 0 }} />
+          {linksError}
+          <button
+            className="snip-btn"
+            onClick={() => setLinksError("")}
+            style={{ ...styles.iconBtn, marginLeft: "auto" }}
+          >
+            <X size={13} />
+          </button>
+        </div>
+      )}
 
       <main
         style={{
@@ -403,7 +382,7 @@ export default function App() {
       >
         <section style={styles.leftCol}>
           <form onSubmit={handleCreate} style={styles.form}>
-            <label style={styles.label}>Long URL</label>
+            <label style={styles.label}>Paste a long URL</label>
             <div style={styles.inputRow}>
               <input
                 type="text"
@@ -414,9 +393,15 @@ export default function App() {
                 }}
                 placeholder="example.com/a/very/long/path"
                 style={styles.input}
+                disabled={creating}
               />
-              <button type="submit" style={styles.primaryBtn} className="snip-btn">
-                <Plus size={15} />
+              <button
+                type="submit"
+                style={{ ...styles.primaryBtn, opacity: creating ? 0.7 : 1 }}
+                className="snip-btn"
+                disabled={creating}
+              >
+                {creating ? <Spinner size={14} /> : <Plus size={15} />}
                 shorten
               </button>
             </div>
@@ -425,29 +410,34 @@ export default function App() {
 
           <div style={styles.listHeader}>
             <span>your links</span>
-            <span style={styles.dimText}>{linkList.length}</span>
+            <span style={styles.dimText}>{links.length}</span>
           </div>
 
-          {linkList.length === 0 ? (
+          {loadingLinks ? (
+            <div style={styles.emptyState}>
+              <Spinner size={20} />
+              <div style={{ marginTop: 10, color: COLORS.textFaint, fontSize: 13 }}>
+                Loading links...
+              </div>
+            </div>
+          ) : links.length === 0 ? (
             <div style={styles.emptyState}>
               <Link2 size={22} color={COLORS.textFaint} />
-              <div style={{ marginTop: 10, fontWeight: 500 }}>
-                No links yet
-              </div>
+              <div style={{ marginTop: 10, fontWeight: 500 }}>No links yet</div>
               <div style={styles.dimText}>
                 Paste a URL above to create your first short link.
               </div>
             </div>
           ) : (
             <div className="snip-scroll" style={styles.list}>
-              {linkList.map((link) => {
-                const total = link.clicks.length;
-                const isSelected = selected === link.shortCode;
+              {links.map((link) => {
+                const isSelected = selected === link.short_code;
+                const clicks = parseInt(link.click_count ?? "0", 10);
                 return (
                   <div
-                    key={link.shortCode}
+                    key={link.short_code}
                     className="snip-row"
-                    onClick={() => setSelected(link.shortCode)}
+                    onClick={() => setSelected(link.short_code)}
                     style={{
                       ...styles.listRow,
                       background: isSelected ? COLORS.panelAlt : "transparent",
@@ -458,23 +448,27 @@ export default function App() {
                   >
                     <div style={{ minWidth: 0, flex: 1 }}>
                       <div style={styles.codeRow}>
-                        <span style={styles.codeChip}>/{link.shortCode}</span>
-                        {total > 0 && (
+                        <span style={styles.codeChip}>/{link.short_code}</span>
+                        {clicks > 0 && (
                           <span style={styles.clickBadge}>
                             <MousePointerClick size={11} />
-                            {total}
+                            {clicks}
                           </span>
                         )}
                       </div>
-                      <div style={styles.longUrlText}>{link.longUrl}</div>
+                      <div style={styles.longUrlText}>{link.long_url}</div>
                     </div>
                     <div style={styles.rowActions}>
                       <button
                         className="snip-btn"
-                        title="Open destination"
+                        title="Open short link"
                         onClick={(e) => {
                           e.stopPropagation();
-                          recordClick(link.shortCode);
+                          window.open(
+                            `${SHORT_BASE}/${link.short_code}`,
+                            "_blank",
+                            "noopener,noreferrer"
+                          );
                         }}
                         style={styles.iconBtn}
                       >
@@ -485,7 +479,7 @@ export default function App() {
                         title="Delete link"
                         onClick={(e) => {
                           e.stopPropagation();
-                          setConfirmingDelete(link.shortCode);
+                          setConfirmingDelete(link.short_code);
                         }}
                         style={styles.iconBtn}
                       >
@@ -503,7 +497,7 @@ export default function App() {
           {!activeLink ? (
             <div style={{ ...styles.emptyState, marginTop: 60 }}>
               <div style={styles.dimText}>
-                Select a link to see its analytics.
+                {loadingLinks ? "Loading..." : "Select a link to see its analytics."}
               </div>
             </div>
           ) : (
@@ -512,30 +506,37 @@ export default function App() {
                 <div style={{ minWidth: 0 }}>
                   <div style={styles.codeRow}>
                     <span style={{ ...styles.codeChip, fontSize: 15 }}>
-                      /{activeLink.shortCode}
+                      /{activeLink.short_code}
                     </span>
                     <button
                       className="snip-btn"
-                      onClick={() => copyCode(activeLink.shortCode)}
+                      onClick={() => copyUrl(activeLink.short_code)}
                       style={styles.copyBtn}
                     >
-                      {copiedCode === activeLink.shortCode
-                        ? "copied"
-                        : "copy code"}
+                      {copiedCode === activeLink.short_code ? "copied!" : "copy link"}
                     </button>
                   </div>
-                  <div style={styles.longUrlTextFull}>
-                    {activeLink.longUrl}
-                  </div>
+                  <div style={styles.longUrlTextFull}>{activeLink.long_url}</div>
                   <div style={styles.metaRow}>
                     <Clock size={12} />
-                    created {formatTime(activeLink.createdAt)}
+                    created {formatTime(activeLink.created_at)}
+                  </div>
+                  <div style={{ ...styles.metaRow, marginTop: 3 }}>
+                    <span style={{ fontFamily: mono, fontSize: 11, color: COLORS.textFaint }}>
+                      {SHORT_BASE}/{activeLink.short_code}
+                    </span>
                   </div>
                 </div>
                 <div style={styles.detailActions}>
                   <button
                     className="snip-btn"
-                    onClick={() => recordClick(activeLink.shortCode)}
+                    onClick={() =>
+                      window.open(
+                        `${SHORT_BASE}/${activeLink.short_code}`,
+                        "_blank",
+                        "noopener,noreferrer"
+                      )
+                    }
                     style={styles.primaryBtnSmall}
                   >
                     <ExternalLink size={13} />
@@ -543,14 +544,31 @@ export default function App() {
                   </button>
                   <button
                     className="snip-btn"
-                    onClick={() => generateSampleTraffic(activeLink.shortCode)}
+                    onClick={() => {
+                      setAnalytics(null);
+                      setSelected(null);
+                      setTimeout(() => setSelected(activeLink.short_code), 0);
+                    }}
                     style={styles.ghostSmallBtn}
+                    disabled={loadingAnalytics}
                   >
-                    <Sparkles size={13} />
-                    sample clicks
+                    <RotateCcw size={13} />
+                    refresh stats
                   </button>
                 </div>
               </div>
+
+              {loadingAnalytics && (
+                <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 16, color: COLORS.textFaint, fontSize: 12 }}>
+                  <Spinner size={13} /> Loading analytics...
+                </div>
+              )}
+              {analyticsError && (
+                <div style={{ ...styles.errorBar, margin: "0 0 16px" }}>
+                  <AlertCircle size={13} />
+                  {analyticsError}
+                </div>
+              )}
 
               <div
                 style={{
@@ -562,195 +580,165 @@ export default function App() {
               >
                 <div style={styles.statCard}>
                   <div style={styles.statLabel}>total clicks</div>
-                  <div style={styles.statValue}>
-                    {activeLink.clicks.length}
-                  </div>
+                  <div style={styles.statValue}>{totalClicks}</div>
                 </div>
                 <div style={styles.statCard}>
-                  <div style={styles.statLabel}>last 14 days</div>
-                  <div style={styles.statValue}>
-                    {analytics.overTime.reduce((s, d) => s + d.clicks, 0)}
-                  </div>
+                  <div style={styles.statLabel}>last 30 days</div>
+                  <div style={styles.statValue}>{last30Clicks}</div>
                 </div>
                 <div style={styles.statCard}>
                   <div style={styles.statLabel}>top browser</div>
                   <div style={styles.statValue}>
-                    {analytics.byBrowser[0]
-                      ? analytics.byBrowser[0].name
-                      : "—"}
+                    {analytics?.byBrowser?.[0]?.name ?? "-"}
                   </div>
                 </div>
                 <div style={styles.statCard}>
                   <div style={styles.statLabel}>top device</div>
                   <div style={styles.statValue}>
-                    {analytics.byDevice[0] ? analytics.byDevice[0].name : "—"}
+                    {analytics?.byDevice?.[0]?.name ?? "-"}
                   </div>
                 </div>
               </div>
 
-              <div style={styles.panelBlock}>
-                <div style={styles.panelTitle}>clicks, last 14 days</div>
-                <div style={{ height: 160 }}>
-                  <ResponsiveContainer width="100%" height="100%">
-                    <AreaChart
-                      data={analytics.overTime}
-                      margin={{ top: 6, right: 6, left: -20, bottom: 0 }}
-                    >
-                      <CartesianGrid
-                        stroke={COLORS.border}
-                        vertical={false}
-                      />
-                      <XAxis
-                        dataKey="label"
-                        tick={{
-                          fill: COLORS.textFaint,
-                          fontSize: 10,
-                          fontFamily: "IBM Plex Mono",
-                        }}
-                        axisLine={{ stroke: COLORS.border }}
-                        tickLine={false}
-                        interval={1}
-                      />
-                      <YAxis
-                        allowDecimals={false}
-                        tick={{
-                          fill: COLORS.textFaint,
-                          fontSize: 10,
-                          fontFamily: "IBM Plex Mono",
-                        }}
-                        axisLine={false}
-                        tickLine={false}
-                        width={28}
-                      />
-                      <Tooltip content={<ChartTooltip />} />
-                      <Area
-                        type="monotone"
-                        dataKey="clicks"
-                        stroke={COLORS.accent}
-                        fill={COLORS.accentDim}
-                        strokeWidth={1.5}
-                      />
-                    </AreaChart>
-                  </ResponsiveContainer>
-                </div>
-              </div>
-
-              <div
-                style={{
-                  ...styles.twoCol,
-                  gridTemplateColumns: isNarrow ? "1fr" : "1fr 1fr",
-                }}
-              >
+              {analytics && analytics.overTime.length > 0 && (
                 <div style={styles.panelBlock}>
-                  <div style={styles.panelTitle}>by browser</div>
-                  {analytics.byBrowser.length === 0 ? (
-                    <div style={styles.dimTextSmall}>No data yet.</div>
-                  ) : (
-                    <div style={{ height: 130 }}>
-                      <ResponsiveContainer width="100%" height="100%">
-                        <BarChart
-                          data={analytics.byBrowser}
-                          layout="vertical"
-                          margin={{ top: 0, right: 12, left: 0, bottom: 0 }}
-                        >
-                          <XAxis type="number" hide allowDecimals={false} />
-                          <YAxis
-                            type="category"
-                            dataKey="name"
-                            tick={{
-                              fill: COLORS.textDim,
-                              fontSize: 11,
-                              fontFamily: "IBM Plex Mono",
-                            }}
-                            axisLine={false}
-                            tickLine={false}
-                            width={56}
-                          />
-                          <Tooltip content={<ChartTooltip />} cursor={false} />
-                          <Bar
-                            dataKey="count"
-                            fill={COLORS.accent}
-                            radius={[0, 2, 2, 0]}
-                            barSize={12}
-                          />
-                        </BarChart>
-                      </ResponsiveContainer>
-                    </div>
-                  )}
-                </div>
-
-                <div style={styles.panelBlock}>
-                  <div style={styles.panelTitle}>by device</div>
-                  {analytics.byDevice.length === 0 ? (
-                    <div style={styles.dimTextSmall}>No data yet.</div>
-                  ) : (
-                    <div style={{ height: 130 }}>
-                      <ResponsiveContainer width="100%" height="100%">
-                        <BarChart
-                          data={analytics.byDevice}
-                          layout="vertical"
-                          margin={{ top: 0, right: 12, left: 0, bottom: 0 }}
-                        >
-                          <XAxis type="number" hide allowDecimals={false} />
-                          <YAxis
-                            type="category"
-                            dataKey="name"
-                            tick={{
-                              fill: COLORS.textDim,
-                              fontSize: 11,
-                              fontFamily: "IBM Plex Mono",
-                            }}
-                            axisLine={false}
-                            tickLine={false}
-                            width={56}
-                          />
-                          <Tooltip content={<ChartTooltip />} cursor={false} />
-                          <Bar
-                            dataKey="count"
-                            fill={COLORS.ok}
-                            radius={[0, 2, 2, 0]}
-                            barSize={12}
-                          />
-                        </BarChart>
-                      </ResponsiveContainer>
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              <div style={styles.panelBlock}>
-                <div style={styles.panelTitle}>recent clicks</div>
-                {activeLink.clicks.length === 0 ? (
-                  <div style={styles.dimTextSmall}>
-                    No clicks yet. Open the link or generate sample clicks to
-                    see the dashboard in action.
+                  <div style={styles.panelTitle}>clicks over time (last 30 days)</div>
+                  <div style={{ height: 160 }}>
+                    <ResponsiveContainer width="100%" height="100%">
+                      <AreaChart
+                        data={analytics.overTime}
+                        margin={{ top: 6, right: 6, left: -20, bottom: 0 }}
+                      >
+                        <CartesianGrid stroke={COLORS.border} vertical={false} />
+                        <XAxis
+                          dataKey="label"
+                          tick={{ fill: COLORS.textFaint, fontSize: 10, fontFamily: mono }}
+                          axisLine={{ stroke: COLORS.border }}
+                          tickLine={false}
+                          interval="preserveStartEnd"
+                        />
+                        <YAxis
+                          allowDecimals={false}
+                          tick={{ fill: COLORS.textFaint, fontSize: 10, fontFamily: mono }}
+                          axisLine={false}
+                          tickLine={false}
+                          width={28}
+                        />
+                        <Tooltip content={<ChartTooltip />} />
+                        <Area
+                          type="monotone"
+                          dataKey="clicks"
+                          stroke={COLORS.accent}
+                          fill={COLORS.accentDim}
+                          strokeWidth={1.5}
+                        />
+                      </AreaChart>
+                    </ResponsiveContainer>
                   </div>
-                ) : (
-                  <div style={styles.table}>
-                    <div style={styles.tableHeadRow}>
-                      <span>time</span>
-                      <span>browser</span>
-                      <span>device</span>
-                      <span>country</span>
-                    </div>
-                    <div className="snip-scroll" style={styles.tableBody}>
-                      {[...activeLink.clicks]
-                        .sort((a, b) => b.ts - a.ts)
-                        .slice(0, 30)
-                        .map((c, i) => (
-                          <div key={i} style={styles.tableRow}>
-                            <span title={formatTime(c.ts)}>
-                              {timeAgo(c.ts)}
-                            </span>
-                            <span>{c.browser}</span>
-                            <span>{c.device}</span>
-                            <span>{c.country}</span>
-                          </div>
-                        ))}
+                </div>
+              )}
+
+              {analytics && (
+                <div
+                  style={{
+                    ...styles.twoCol,
+                    gridTemplateColumns: isNarrow ? "1fr" : "1fr 1fr",
+                  }}
+                >
+                  <div style={styles.panelBlock}>
+                    <div style={styles.panelTitle}>by browser</div>
+                    {analytics.byBrowser.length === 0 ? (
+                      <div style={styles.dimTextSmall}>No data yet.</div>
+                    ) : (
+                      <div style={{ height: 130 }}>
+                        <ResponsiveContainer width="100%" height="100%">
+                          <BarChart
+                            data={analytics.byBrowser}
+                            layout="vertical"
+                            margin={{ top: 0, right: 12, left: 0, bottom: 0 }}
+                          >
+                            <XAxis type="number" hide allowDecimals={false} />
+                            <YAxis
+                              type="category"
+                              dataKey="name"
+                              tick={{ fill: COLORS.textDim, fontSize: 11, fontFamily: mono }}
+                              axisLine={false}
+                              tickLine={false}
+                              width={56}
+                            />
+                            <Tooltip content={<ChartTooltip />} cursor={false} />
+                            <Bar dataKey="count" fill={COLORS.accent} radius={[0, 2, 2, 0]} barSize={12} />
+                          </BarChart>
+                        </ResponsiveContainer>
+                      </div>
+                    )}
+                  </div>
+
+                  <div style={styles.panelBlock}>
+                    <div style={styles.panelTitle}>by device</div>
+                    {analytics.byDevice.length === 0 ? (
+                      <div style={styles.dimTextSmall}>No data yet.</div>
+                    ) : (
+                      <div style={{ height: 130 }}>
+                        <ResponsiveContainer width="100%" height="100%">
+                          <BarChart
+                            data={analytics.byDevice}
+                            layout="vertical"
+                            margin={{ top: 0, right: 12, left: 0, bottom: 0 }}
+                          >
+                            <XAxis type="number" hide allowDecimals={false} />
+                            <YAxis
+                              type="category"
+                              dataKey="name"
+                              tick={{ fill: COLORS.textDim, fontSize: 11, fontFamily: mono }}
+                              axisLine={false}
+                              tickLine={false}
+                              width={56}
+                            />
+                            <Tooltip content={<ChartTooltip />} cursor={false} />
+                            <Bar dataKey="count" fill={COLORS.ok} radius={[0, 2, 2, 0]} barSize={12} />
+                          </BarChart>
+                        </ResponsiveContainer>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {analytics && analytics.byCountry.length > 0 && (
+                <div style={styles.panelBlock}>
+                  <div style={styles.panelTitle}>top countries</div>
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 8 }}>
+                    {analytics.byCountry.map((c) => (
+                      <div
+                        key={c.name}
+                        style={{
+                          background: COLORS.panelAlt,
+                          borderRadius: 6,
+                          padding: "8px 10px",
+                          fontFamily: mono,
+                        }}
+                      >
+                        <div style={{ fontSize: 11, color: COLORS.textFaint }}>{c.name}</div>
+                        <div style={{ fontSize: 16, fontWeight: 500 }}>{c.count}</div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {!loadingAnalytics && !analyticsError && analytics &&
+                analytics.overTime.length === 0 &&
+                analytics.byBrowser.length === 0 && (
+                  <div style={{ ...styles.emptyState, marginTop: 20 }}>
+                    <MousePointerClick size={22} color={COLORS.textFaint} />
+                    <div style={{ marginTop: 10, fontWeight: 500 }}>No clicks recorded yet</div>
+                    <div style={styles.dimText}>
+                      Open the short link to register your first click. Analytics
+                      are processed by a background worker and may take a few seconds.
                     </div>
                   </div>
                 )}
-              </div>
             </>
           )}
         </section>
@@ -770,61 +758,29 @@ export default function App() {
               </button>
             </div>
             <div style={styles.modalBody}>
-              This removes <span style={styles.mono}>/{confirmingDelete}</span>{" "}
-              and all {links[confirmingDelete]?.clicks.length || 0} of its
-              recorded clicks. This can't be undone.
+              This deactivates{" "}
+              <span style={{ fontFamily: mono, color: COLORS.accentText }}>
+                /{confirmingDelete}
+              </span>
+              . Anyone visiting that short link will get a 404. This cannot be undone.
             </div>
             <div style={styles.modalActions}>
               <button
                 className="snip-btn"
                 onClick={() => setConfirmingDelete(null)}
                 style={styles.ghostSmallBtn}
+                disabled={deleting}
               >
                 cancel
               </button>
               <button
                 className="snip-btn"
-                onClick={() => deleteLink(confirmingDelete)}
+                onClick={() => handleDelete(confirmingDelete)}
                 style={styles.dangerBtn}
+                disabled={deleting}
               >
+                {deleting ? <Spinner size={13} /> : null}
                 delete link
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {confirmingReset && (
-        <div style={styles.modalOverlay}>
-          <div style={styles.modal}>
-            <div style={styles.modalHeaderRow}>
-              <div style={styles.modalTitle}>Reset all data</div>
-              <button
-                className="snip-btn"
-                onClick={() => setConfirmingReset(false)}
-                style={styles.iconBtn}
-              >
-                <X size={14} />
-              </button>
-            </div>
-            <div style={styles.modalBody}>
-              This deletes every short link and click record stored in this
-              browser. This can't be undone.
-            </div>
-            <div style={styles.modalActions}>
-              <button
-                className="snip-btn"
-                onClick={() => setConfirmingReset(false)}
-                style={styles.ghostSmallBtn}
-              >
-                cancel
-              </button>
-              <button
-                className="snip-btn"
-                onClick={resetAll}
-                style={styles.dangerBtn}
-              >
-                reset everything
               </button>
             </div>
           </div>
@@ -834,15 +790,15 @@ export default function App() {
   );
 }
 
-const mono = "'IBM Plex Mono', monospace";
-const sans = "'IBM Plex Sans', sans-serif";
-
+// ---------------------------------------------------------------------------
+// Styles
+// ---------------------------------------------------------------------------
 const styles = {
   page: {
     fontFamily: sans,
     background: COLORS.bg,
     color: COLORS.text,
-    minHeight: 600,
+    minHeight: "100vh",
     width: "100%",
   },
   header: {
@@ -875,17 +831,6 @@ const styles = {
     lineHeight: 1.1,
   },
   tagline: { fontSize: 11, color: COLORS.textFaint, marginTop: 1 },
-  noteBar: {
-    maxWidth: 1040,
-    margin: "14px auto 0",
-    padding: "10px 14px",
-    background: COLORS.panel,
-    border: `1px solid ${COLORS.border}`,
-    borderRadius: 6,
-    fontSize: 12.5,
-    lineHeight: 1.6,
-    color: COLORS.textDim,
-  },
   errorBar: {
     maxWidth: 1040,
     margin: "10px auto 0",
@@ -895,13 +840,15 @@ const styles = {
     borderRadius: 6,
     fontSize: 12.5,
     color: "#F0A79E",
+    display: "flex",
+    alignItems: "center",
+    gap: 8,
   },
   main: {
     maxWidth: 1040,
     margin: "0 auto",
     padding: "20px",
     display: "grid",
-    gridTemplateColumns: "minmax(0, 360px) minmax(0, 1fr)",
     gap: 20,
   },
   leftCol: { display: "flex", flexDirection: "column", minWidth: 0 },
@@ -950,6 +897,8 @@ const styles = {
     fontSize: 13,
     fontWeight: 500,
     fontFamily: sans,
+    cursor: "pointer",
+    whiteSpace: "nowrap",
   },
   primaryBtnSmall: {
     display: "flex",
@@ -964,6 +913,7 @@ const styles = {
     fontWeight: 500,
     fontFamily: sans,
     whiteSpace: "nowrap",
+    cursor: "pointer",
   },
   ghostSmallBtn: {
     display: "flex",
@@ -977,8 +927,12 @@ const styles = {
     fontSize: 12,
     fontFamily: sans,
     whiteSpace: "nowrap",
+    cursor: "pointer",
   },
   dangerBtn: {
+    display: "flex",
+    alignItems: "center",
+    gap: 6,
     background: COLORS.danger,
     color: "#2A0F0C",
     border: "none",
@@ -987,6 +941,7 @@ const styles = {
     fontSize: 12.5,
     fontWeight: 500,
     fontFamily: sans,
+    cursor: "pointer",
   },
   listHeader: {
     display: "flex",
@@ -1048,6 +1003,7 @@ const styles = {
     padding: 5,
     borderRadius: 4,
     display: "flex",
+    cursor: "pointer",
   },
   copyBtn: {
     background: "transparent",
@@ -1057,6 +1013,7 @@ const styles = {
     fontFamily: mono,
     padding: "3px 8px",
     borderRadius: 4,
+    cursor: "pointer",
   },
   emptyState: {
     border: `1px dashed ${COLORS.border}`,
@@ -1065,6 +1022,10 @@ const styles = {
     textAlign: "center",
     color: COLORS.textDim,
     fontSize: 13,
+    display: "flex",
+    flexDirection: "column",
+    alignItems: "center",
+    gap: 4,
   },
   dimText: { color: COLORS.textFaint, fontSize: 12 },
   dimTextSmall: { color: COLORS.textFaint, fontSize: 12, padding: "8px 0" },
@@ -1084,12 +1045,11 @@ const styles = {
     gap: 5,
     fontSize: 11,
     color: COLORS.textFaint,
-    marginTop: 8,
+    marginTop: 6,
   },
   detailActions: { display: "flex", gap: 8, flexShrink: 0 },
   statRow: {
     display: "grid",
-    gridTemplateColumns: "repeat(4, minmax(0, 1fr))",
     gap: 10,
     marginBottom: 18,
   },
@@ -1116,26 +1076,8 @@ const styles = {
   },
   twoCol: {
     display: "grid",
-    gridTemplateColumns: "1fr 1fr",
     gap: 16,
     marginBottom: 18,
-  },
-  table: { fontFamily: mono, fontSize: 12 },
-  tableHeadRow: {
-    display: "grid",
-    gridTemplateColumns: "1.2fr 1fr 1fr 1fr",
-    color: COLORS.textFaint,
-    fontSize: 10.5,
-    paddingBottom: 6,
-    borderBottom: `1px solid ${COLORS.border}`,
-  },
-  tableBody: { maxHeight: 220, overflowY: "auto" },
-  tableRow: {
-    display: "grid",
-    gridTemplateColumns: "1.2fr 1fr 1fr 1fr",
-    padding: "7px 0",
-    borderBottom: `1px solid ${COLORS.panelAlt}`,
-    color: COLORS.textDim,
   },
   modalOverlay: {
     position: "fixed",
@@ -1151,7 +1093,7 @@ const styles = {
     border: `1px solid ${COLORS.border}`,
     borderRadius: 8,
     padding: 18,
-    width: 340,
+    width: 360,
     maxWidth: "90vw",
   },
   modalHeaderRow: {
@@ -1168,5 +1110,4 @@ const styles = {
     marginBottom: 16,
   },
   modalActions: { display: "flex", justifyContent: "flex-end", gap: 8 },
-  mono: { fontFamily: mono, color: COLORS.accentText },
 };
