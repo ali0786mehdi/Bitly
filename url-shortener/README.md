@@ -215,8 +215,8 @@ See [`001_create_urls_table.sql`](src/db/migrations/001_create_urls_table.sql) a
 ### Option A — Docker Compose (recommended, zero local setup)
 
 ```bash
-git clone <your-repo-url>
-cd url-shortener
+git clone https://github.com/ali0786mehdi/Bitly.git
+cd Bitly/url-shortener
 cp .env.example .env
 
 docker compose up --build
