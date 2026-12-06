@@ -147,7 +147,7 @@ Redis GET "url:aZ3kP1"
               return long_url
 ```
 
-This is the **cache-aside** pattern, implemented in [`cache.service.ts`](src/services/cache.service.ts) and [`shortener.service.ts`](src/services/shortener.service.ts):
+This is the **cache-aside** pattern, implemented in [`cache.service.ts`](url-shortener/src/services/cache.service.ts) and [`shortener.service.ts`](url-shortener/src/services/shortener.service.ts):
 
 - **Cache-aside reads** — the application checks Redis first and only queries Postgres on a miss. If Redis itself is unavailable, the code degrades to "cache miss" and falls through to Postgres rather than failing the request — the cache is an optimization, never a dependency the redirect can't survive without.
 - **Write-through on creation** — when a short URL is created, it's written to Redis immediately (not just Postgres), so the very first redirect is already a cache hit instead of a guaranteed miss.
@@ -174,9 +174,9 @@ GET /aZ3kP1
 ```
 
 - The **queue** is a Redis list. The redirect path does one `LPUSH` (microseconds) and moves on — it never waits on a database write.
-- The **worker** ([`analyticsAggregator.worker.ts`](src/workers/analyticsAggregator.worker.ts)) runs as its own process (`npm run worker`, or the `worker` service in `docker-compose.yml`), polling the queue and batch-writing to Postgres. Because it's a separate process, it scales independently — if the queue backs up under load, run more worker replicas without touching the API tier at all.
+- The **worker** ([`analyticsAggregator.worker.ts`](url-shortener/src/workers/analyticsAggregator.worker.ts)) runs as its own process (`npm run worker`, or the `worker` service in `docker-compose.yml`), polling the queue and batch-writing to Postgres. Because it's a separate process, it scales independently — if the queue backs up under load, run more worker replicas without touching the API tier at all.
 - **User agent parsing** (browser, OS, device type) happens in the worker via `ua-parser-js`, not in the request path.
-- **Country resolution** reads a geo header set by a CDN/edge layer (e.g. `CF-IPCountry` from Cloudflare, or the equivalent from your CDN) — see [`analytics.service.ts`](src/services/analytics.service.ts). No GeoIP database lookup happens synchronously in the request path.
+- **Country resolution** reads a geo header set by a CDN/edge layer (e.g. `CF-IPCountry` from Cloudflare, or the equivalent from your CDN) — see [`analytics.service.ts`](url-shortener/src/services/analytics.service.ts). No GeoIP database lookup happens synchronously in the request path.
 - **IP addresses are hashed** (SHA-256, truncated) before storage, not stored raw — enough for uniqueness analysis without retaining PII indefinitely.
 
 ### Why TimescaleDB (optional)
@@ -193,7 +193,7 @@ This migration is fully optional and wrapped in a try/skip in the migration runn
 
 ## Rate limiting
 
-Two algorithms are implemented in [`rateLimiter.service.ts`](src/services/rateLimiter.service.ts), both backed by Redis so the limit is enforced correctly across multiple horizontally-scaled API instances (an in-memory counter would only rate-limit per-instance, which is wrong):
+Two algorithms are implemented in [`rateLimiter.service.ts`](url-shortener/src/services/rateLimiter.service.ts), both backed by Redis so the limit is enforced correctly across multiple horizontally-scaled API instances (an in-memory counter would only rate-limit per-instance, which is wrong):
 
 - **Token bucket** (`checkTokenBucket`) — used on the redirect and creation routes. Each identifier (IP address) has a bucket that refills continuously at a fixed rate and allows short bursts up to its capacity. Implemented as a single atomic Lua script (`EVAL`), so the read → refill → decrement cycle can't race across concurrent requests hitting the same key from different instances — a plain GET-then-SET implementation would let two concurrent requests both read "1 token left" and both be allowed through.
 - **Sliding window log** (`checkSlidingWindowLog`) — an exact, stricter alternative using a Redis sorted set of timestamps. No burst allowance, at the cost of more memory per key. Available for cases like "max 5 short URLs created per minute per account" where you want a hard exact cap.
@@ -202,7 +202,7 @@ Two algorithms are implemented in [`rateLimiter.service.ts`](src/services/rateLi
 
 ## Database indexing
 
-See [`001_create_urls_table.sql`](src/db/migrations/001_create_urls_table.sql) and [`002_create_clicks_table.sql`](src/db/migrations/002_create_clicks_table.sql) for the full reasoning in comments. Summary:
+See [`001_create_urls_table.sql`](url-shortener/src/db/migrations/001_create_urls_table.sql) and [`002_create_clicks_table.sql`](url-shortener/src/db/migrations/002_create_clicks_table.sql) for the full reasoning in comments. Summary:
 
 - `urls.short_code` is the **primary key** — the redirect's only access pattern is an equality lookup on this column, so it gets a unique index automatically. At 7 base62 characters, that's 62⁷ ≈ 3.5 trillion possible codes, keeping the index shallow and collision probability negligible even at billions of rows.
 - A secondary composite index on `(user_id, created_at DESC)` supports "list my links" — a different access pattern from the redirect hot path, kept as a separate index rather than overloading the primary key's index.
@@ -215,8 +215,8 @@ See [`001_create_urls_table.sql`](src/db/migrations/001_create_urls_table.sql) a
 ### Option A — Docker Compose (recommended, zero local setup)
 
 ```bash
-git clone <your-repo-url>
-cd url-shortener
+git clone https://github.com/ali0786mehdi/Bitly.git
+cd Bitly/url-shortener
 cp .env.example .env
 
 docker compose up --build
@@ -233,8 +233,11 @@ The API is now live at `http://localhost:4000`.
 
 ### Option B — Local Node.js (Postgres/Redis running separately)
 
+From the repository root:
+
 ```bash
-npm install
+cd url-shortener
+npm ci
 cp .env.example .env   # point DATABASE_URL / REDIS_URL at your local instances
 
 npm run migrate
@@ -277,7 +280,7 @@ curl -L http://localhost:4000/aZ3kP1x
 
 ### GraphQL
 
-Available at `POST /graphql`. Schema in [`src/graphql/schema.ts`](src/graphql/schema.ts).
+Available at `POST /graphql`. Schema in [`src/graphql/schema.ts`](url-shortener/src/graphql/schema.ts).
 
 ```graphql
 mutation {
@@ -302,7 +305,7 @@ query {
 
 ## Environment variables
 
-See [`.env.example`](.env.example) for the full list with defaults. Key ones:
+See [`.env.example`](url-shortener/.env.example) for the full list with defaults. Key ones:
 
 | Variable | Purpose |
 |---|---|
@@ -337,7 +340,7 @@ Run `npm run migrate` against a real (or Dockerized) Postgres instance before in
 
 - **The API and worker are stateless.** Neither holds any state outside Redis/Postgres, so scaling out is just running more replicas: `docker compose up --scale api=3 --scale worker=2`. Put a load balancer in front of the API replicas; nothing in the app needs sticky sessions.
 - **Rate limiting is correct under horizontal scaling** because the token bucket state lives in Redis, not in-process memory — every replica sees the same bucket for a given IP.
-- **CDN integration**: in production, put a CDN in front of the redirect route. Two things matter: (1) most CDNs can cache a `302` response for a short TTL, serving repeat hits to the same short link without even reaching your API — configure this per your CDN's edge-caching rules; (2) your CDN's geo header (`CF-IPCountry`, `X-Vercel-IP-Country`, or equivalent) is what populates the `country` field in analytics — set the header name expected in [`url.controller.ts`](src/rest/controllers/url.controller.ts) to match your actual CDN provider.
+- **CDN integration**: in production, put a CDN in front of the redirect route. Two things matter: (1) most CDNs can cache a `302` response for a short TTL, serving repeat hits to the same short link without even reaching your API — configure this per your CDN's edge-caching rules; (2) your CDN's geo header (`CF-IPCountry`, `X-Vercel-IP-Country`, or equivalent) is what populates the `country` field in analytics — set the header name expected in [`url.controller.ts`](url-shortener/src/rest/controllers/url.controller.ts) to match your actual CDN provider.
 - **Database connection pooling**: `PG_POOL_MAX` caps connections per instance — as you add API/worker replicas, make sure `replicas × PG_POOL_MAX` stays under your Postgres server's `max_connections`, or put a connection pooler (PgBouncer) in front of Postgres.
 
 ---
