@@ -158,6 +158,8 @@ This is the **cache-aside** pattern, implemented in [`cache.service.ts`](src/ser
 
 ## How the analytics engine works
 
+**Worker upgrade.** Apply migration 004 with `npm run migrate` before starting the updated workers. Workers can read events already queued by existing API instances. Redis keeps each reserved batch until PostgreSQL commits its clicks, counters, and batch receipt. If the worker exits or loses the acknowledgement, another worker can reclaim the batch after the 30-second lease. Retain the receipt table for replay protection. Events that never reach Redis are outside this guarantee.
+
 ```
 Redirect handler                    Background worker (separate process)
 ─────────────────                   ─────────────────────────────────────

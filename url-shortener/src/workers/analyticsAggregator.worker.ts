@@ -1,5 +1,7 @@
+import type { PoolClient } from 'pg';
+import type { ClickEvent } from '../models/click.model';
 import { pool } from '../config/database';
-import { drainClickQueue } from '../services/analytics.service';
+import { reserveClickBatch, acknowledgeClickBatch } from '../services/analytics.service';
 import * as UrlModel from '../models/url.model';
 import { logger } from '../utils/logger';
 
@@ -15,53 +17,64 @@ const POLL_INTERVAL_MS = 1000;
  * (e.g. run 3 worker replicas if the queue backs up under load).
  */
 async function processBatch(): Promise<number> {
-  const events = await drainClickQueue(BATCH_SIZE);
-  if (events.length === 0) return 0;
+  const batch = await reserveClickBatch(BATCH_SIZE);
+  if (!batch) return 0;
+  const { id, events } = batch;
 
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
 
-    for (const event of events) {
-      await client.query(
-        `INSERT INTO clicks (short_code, country, city, browser, device_type, os, referrer, ip_hash)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-        [
-          event.short_code,
-          event.country,
-          event.city,
-          event.browser,
-          event.device_type,
-          event.os,
-          event.referrer,
-          event.ip_hash,
-        ]
-      );
+    const receipt = await client.query(
+      'INSERT INTO analytics_batches (id) VALUES ($1) ON CONFLICT DO NOTHING RETURNING id',
+      [id]
+    );
+    if (receipt.rowCount) {
+      await writeEvents(client, events);
     }
-
-    // Batch-increment click_count per short_code rather than one UPDATE
-    // per event, so a burst of clicks on the same link doesn't serialize
-    // on row locks.
-    const counts = events.reduce<Record<string, number>>((acc, e) => {
-      acc[e.short_code] = (acc[e.short_code] ?? 0) + 1;
-      return acc;
-    }, {});
-
-    for (const [shortCode, count] of Object.entries(counts)) {
-      await client.query(
-        `UPDATE urls SET click_count = click_count + $2 WHERE short_code = $1`,
-        [shortCode, count]
-      );
-    }
-
     await client.query('COMMIT');
-    return events.length;
   } catch (err) {
     await client.query('ROLLBACK');
-    logger.error({ err }, 'Batch write failed, events lost from this batch');
-    return 0;
+    throw err;
   } finally {
     client.release();
+  }
+
+  await acknowledgeClickBatch(id);
+  return events.length;
+}
+
+async function writeEvents(client: PoolClient, events: ClickEvent[]) {
+  for (const event of events) {
+    await client.query(
+      `INSERT INTO clicks (short_code, country, city, browser, device_type, os, referrer, ip_hash)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+      [
+        event.short_code,
+        event.country,
+        event.city,
+        event.browser,
+        event.device_type,
+        event.os,
+        event.referrer,
+        event.ip_hash,
+      ]
+    );
+  }
+
+  // Batch-increment click_count per short_code rather than one UPDATE
+  // per event, so a burst of clicks on the same link doesn't serialize
+  // on row locks.
+  const counts = events.reduce<Record<string, number>>((acc, e) => {
+    acc[e.short_code] = (acc[e.short_code] ?? 0) + 1;
+    return acc;
+  }, {});
+
+  for (const [shortCode, count] of Object.entries(counts)) {
+    await client.query(
+      `UPDATE urls SET click_count = click_count + $2 WHERE short_code = $1`,
+      [shortCode, count]
+    );
   }
 }
 
