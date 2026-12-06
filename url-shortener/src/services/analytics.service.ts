@@ -47,17 +47,43 @@ export async function recordClickAsync(input: RawClickInput): Promise<void> {
   }
 }
 
-export async function drainClickQueue(batchSize: number): Promise<ClickModel.ClickEvent[]> {
-  // Batch-drain via a pipeline of RPOP calls — one round trip instead of
-  // N, which matters when the worker is pulling thousands of events/sec.
-  const pipeline = redis.pipeline();
-  for (let i = 0; i < batchSize; i++) pipeline.rpop(CLICK_QUEUE_KEY);
-  const results = await pipeline.exec();
+const BATCHES = 'analytics:pending_batches';
+const LEASES = 'analytics:batch_leases';
 
-  return (results ?? [])
-    .map(([, value]) => value)
-    .filter((v): v is string => typeof v === 'string')
-    .map((v) => JSON.parse(v) as ClickModel.ClickEvent);
+// Reserve a fresh FIFO batch or reclaim one whose worker stopped responding.
+// The payload and lease survive worker restarts in the same Redis as the queue.
+const reserveScript = `
+  local now = tonumber(redis.call('TIME')[1])
+  local expired = redis.call('ZRANGEBYSCORE', KEYS[3], '-inf', now, 'LIMIT', 0, 1)
+  local id = expired[1] or ARGV[1]
+  local payload
+  if expired[1] then
+    payload = redis.call('HGET', KEYS[2], id)
+  else
+    local items = redis.call('LRANGE', KEYS[1], -tonumber(ARGV[2]), -1)
+    if #items == 0 then return nil end
+    payload = cjson.encode(items)
+    redis.call('HSET', KEYS[2], id, payload)
+    redis.call('LTRIM', KEYS[1], 0, -(#items + 1))
+  end
+  redis.call('ZADD', KEYS[3], now + 30, id)
+  return {id, payload}
+`;
+
+export async function reserveClickBatch(batchSize: number) {
+  const result = await redis.eval(reserveScript, 3, CLICK_QUEUE_KEY, BATCHES, LEASES,
+    crypto.randomUUID(), batchSize) as [string, string] | null;
+  if (!result) return null;
+  const [id, payload] = result;
+  const items: string[] = JSON.parse(payload);
+  return { id, events: items.reverse().map(item => JSON.parse(item) as ClickModel.ClickEvent) };
+}
+
+export async function acknowledgeClickBatch(id: string): Promise<void> {
+  await redis.eval(`
+    redis.call('HDEL', KEYS[1], ARGV[1])
+    return redis.call('ZREM', KEYS[2], ARGV[1])
+  `, 2, BATCHES, LEASES, id);
 }
 
 export async function getDashboardData(shortCode: string, days: number) {

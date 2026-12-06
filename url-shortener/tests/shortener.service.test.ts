@@ -1,6 +1,7 @@
 import * as UrlModel from '../src/models/url.model';
 import * as Cache from '../src/services/cache.service';
 
+jest.mock('../src/config/redis', () => ({ redis: {} }));
 jest.mock('../src/models/url.model');
 jest.mock('../src/services/cache.service');
 
