@@ -2,7 +2,7 @@ import { redis } from '../config/redis';
 import { env } from '../config/env';
 import { logger } from '../utils/logger';
 
-const KEY_PREFIX = 'url:';
+const KEY_PREFIX = 'url:v2:';
 
 function keyFor(shortCode: string): string {
   return `${KEY_PREFIX}${shortCode}`;

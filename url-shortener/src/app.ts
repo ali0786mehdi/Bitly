@@ -40,6 +40,7 @@ export async function createApp(): Promise<Express> {
 
   // Redirect route is mounted LAST and at the root path — it's a catch-all
   // for any single path segment, so it must not shadow /api or /graphql.
+  app.use(express.static('public'));
   app.use(redirectRouter);
 
   app.use(errorHandlerMiddleware());

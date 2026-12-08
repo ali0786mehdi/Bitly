@@ -3,7 +3,7 @@
  *
  * REST surface used:
  *   POST   /api/urls                          — create a short URL
- *   GET    /api/users/:userId/urls            — list URLs for a user
+ *   GET    /api/workspace/urls                — list workspace URLs
  *   DELETE /api/urls/:shortCode               — soft-delete a URL
  *   GET    /api/analytics/:shortCode?days=30  — click analytics dashboard
  *
@@ -11,7 +11,7 @@
  * In production, set VITE_API_URL in your .env file.
  */
 
-import { API_BASE } from "./config.js";
+import { API_BASE, workspace } from "./config.js";
 
 /**
  * Internal fetch wrapper. Throws a descriptive Error on non-2xx responses.
@@ -22,11 +22,11 @@ import { API_BASE } from "./config.js";
 async function apiFetch(path, options = {}) {
   const url = `${API_BASE}${path}`;
   const res = await fetch(url, {
+    ...options,
     headers: {
       "Content-Type": "application/json",
       ...(options.headers ?? {}),
     },
-    ...options,
   });
 
   if (res.status === 204) return null; // No Content (delete success)
@@ -49,16 +49,15 @@ async function apiFetch(path, options = {}) {
 /**
  * Shorten a URL.
  * @param {string} longUrl
- * @param {string} userId
  * @param {string|null} [expiresAt] ISO-8601 string or null
  * @returns {Promise<{short_code: string, short_url: string, long_url: string, created_at: string, expires_at: string|null}>}
  */
-export async function createUrl(longUrl, userId, expiresAt = null) {
+export async function createUrl(longUrl, expiresAt = null) {
   return apiFetch("/api/urls", {
     method: "POST",
+    headers: { "X-Workspace-Key": workspace },
     body: JSON.stringify({
       long_url: longUrl,
-      user_id: userId,
       expires_at: expiresAt,
     }),
   });
@@ -66,14 +65,14 @@ export async function createUrl(longUrl, userId, expiresAt = null) {
 
 /**
  * Fetch all URLs created by a user (newest first).
- * @param {string} userId
  * @param {number} [limit]
  * @param {number} [offset]
  * @returns {Promise<{urls: Array}>}
  */
-export async function listUserUrls(userId, limit = 50, offset = 0) {
+export async function listUserUrls(limit = 50, offset = 0) {
   return apiFetch(
-    `/api/users/${encodeURIComponent(userId)}/urls?limit=${limit}&offset=${offset}`
+    `/api/workspace/urls?limit=${limit}&offset=${offset}`,
+    { headers: { "X-Workspace-Key": workspace } }
   );
 }
 
@@ -85,6 +84,7 @@ export async function listUserUrls(userId, limit = 50, offset = 0) {
 export async function deleteUrl(shortCode) {
   return apiFetch(`/api/urls/${encodeURIComponent(shortCode)}`, {
     method: "DELETE",
+    headers: { "X-Workspace-Key": workspace },
   });
 }
 

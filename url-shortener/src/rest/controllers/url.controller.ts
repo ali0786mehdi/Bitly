@@ -14,7 +14,9 @@ export async function createUrl(req: Request, res: Response, next: NextFunction)
     }
 
     const expiresAt = expires_at ? new Date(expires_at) : null;
-    const record = await ShortenerService.createShortUrl(long_url, user_id ?? null, expiresAt);
+    const key = req.get('X-Workspace-Key');
+    const owner = key ? ShortenerService.workspaceId(key) : user_id ?? null;
+    const record = await ShortenerService.createShortUrl(long_url, owner, expiresAt);
 
     res.status(201).json({
       short_code: record.short_code,
@@ -80,7 +82,7 @@ export async function getUrlInfo(req: Request, res: Response, next: NextFunction
 export async function deleteUrl(req: Request, res: Response, next: NextFunction) {
   try {
     const { shortCode } = req.params;
-    await ShortenerService.deleteShortUrl(shortCode);
+    await ShortenerService.deleteShortUrl(shortCode, req.get('X-Workspace-Key'));
     res.status(204).send();
   } catch (err) {
     next(err);
@@ -89,7 +91,7 @@ export async function deleteUrl(req: Request, res: Response, next: NextFunction)
 
 export async function listUserUrls(req: Request, res: Response, next: NextFunction) {
   try {
-    const { userId } = req.params;
+    const userId = req.params.userId ?? ShortenerService.workspaceId(req.get('X-Workspace-Key') ?? '');
     const limit = Math.min(parseInt((req.query.limit as string) ?? '50', 10), 200);
     const offset = parseInt((req.query.offset as string) ?? '0', 10);
 

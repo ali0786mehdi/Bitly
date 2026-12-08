@@ -1,6 +1,8 @@
-# URL Shortener + Analytics Engine
+# Snip — URL shortener and click analytics
 
-A high-performance `bit.ly`-style URL shortener built from scratch in TypeScript, designed around one hard constraint: **the redirect has to survive billions of clicks without slowing down**, while a completely separate analytics pipeline captures every click for a dashboard (by country, browser, device, and time) without ever touching the hot path.
+Create, share and manage short links from a browser workspace. Each link has an analytics view with hourly clicks and country, browser and device breakdowns. The React website and TypeScript API run on the same origin. PostgreSQL stores links and a Redis-backed worker records visits.
+
+**Run locally** with `docker compose -f url-shortener/docker-compose.yml up --build`, then open http://localhost:4000.
 
 Both a **REST API** and a **GraphQL API** are exposed side by side over the same service layer, so you can compare the two directly.
 
@@ -212,24 +214,15 @@ See [`001_create_urls_table.sql`](url-shortener/src/db/migrations/001_create_url
 
 ## Getting started
 
-### Option A — Docker Compose (recommended, zero local setup)
+### Option A — run the website
 
-```bash
-git clone https://github.com/ali0786mehdi/Bitly.git
-cd Bitly/url-shortener
-cp .env.example .env
+From the repository root:
 
-docker compose up --build
+```sh
+docker compose -f url-shortener/docker-compose.yml up --build
 ```
 
-This brings up Postgres (with the TimescaleDB extension available), Redis, the API server, and the analytics worker together. Then, in a second terminal:
-
-```bash
-docker compose exec api npm run migrate
-docker compose exec api npm run seed   # optional: sample data for the dashboard
-```
-
-The API is now live at `http://localhost:4000`.
+Open **http://localhost:4000**. Compose starts the database and Redis, runs migrations, and starts the web server and analytics worker. Create a short link, open it, and select **Analytics** in the library to see the recorded visit. The browser remembers its workspace. To deploy on a public host, route HTTPS to the API and set `BASE_URL` to that public origin.
 
 ### Option B — Local Node.js (Postgres/Redis running separately)
 
@@ -360,7 +353,7 @@ Ideas for extending this beyond the current implementation:
 
 - [ ] Swap the Redis-list queue for Kafka when you need durable, replayable click events across multiple downstream consumers (analytics, fraud detection, etc. — not just the one aggregator)
 - [ ] Real GeoIP resolution (MaxMind GeoLite2) as a fallback for requests that arrive without a CDN geo header
-- [ ] A small frontend dashboard (the `/api/analytics/:shortCode` and GraphQL `analytics` query are already dashboard-ready)
+- [x] Responsive link creation, workspace library and per-link analytics dashboard
 - [ ] Custom short codes/vanity URLs (`POST /api/urls` with a user-supplied `short_code`)
 - [ ] API key auth for the creation/deletion endpoints instead of the current open `user_id` field
 

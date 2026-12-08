@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { env } from '../config/env';
 import { generateShortCode, isValidShortCode } from '../utils/base62';
 import * as UrlModel from '../models/url.model';
@@ -7,11 +8,19 @@ import { logger } from '../utils/logger';
 export class InvalidUrlError extends Error {}
 export class ShortCodeCollisionError extends Error {}
 
-const URL_PATTERN = /^https?:\/\/.+/i;
+export class MissingLinkError extends Error {}
+export function workspaceId(key: string): string {
+  if (!/^ws:[0-9a-f]{48}$/.test(key)) throw new InvalidUrlError('Invalid workspace key');
+  return 'ws:' + createHash('sha256').update(key).digest('hex').slice(0, 48);
+}
+
 const MAX_GENERATION_ATTEMPTS = 5;
 
 function assertValidLongUrl(longUrl: string): void {
-  if (!URL_PATTERN.test(longUrl)) {
+  try {
+    const target = new URL(longUrl);
+    if (!['http:', 'https:'].includes(target.protocol) || target.username || target.password) throw new Error();
+  } catch {
     throw new InvalidUrlError('long_url must be a valid http(s) URL');
   }
 }
@@ -30,6 +39,7 @@ export async function createShortUrl(
   expiresAt: Date | null = null
 ): Promise<UrlModel.UrlRecord> {
   assertValidLongUrl(longUrl);
+  if (expiresAt && !(expiresAt.getTime() > Date.now())) throw new InvalidUrlError('Expiration must be in the future');
 
   for (let attempt = 0; attempt < MAX_GENERATION_ATTEMPTS; attempt++) {
     const shortCode = generateShortCode(env.shortCodeLength);
@@ -40,7 +50,7 @@ export async function createShortUrl(
       // (not the local `shortCode` var) so the cache key always matches
       // what was actually persisted, even if a DB trigger or default were
       // ever to change it.
-      await Cache.writeThrough(record.short_code, record.long_url);
+      if (!record.expires_at) await Cache.writeThrough(record.short_code, record.long_url);
       return record;
     } catch (err: any) {
       if (err.code === '23505') {
@@ -80,12 +90,12 @@ export async function resolveShortCode(shortCode: string): Promise<string | null
     return null;
   }
 
-  await Cache.set(shortCode, record.long_url);
+  if (!record.expires_at) await Cache.set(shortCode, record.long_url);
   return record.long_url;
 }
 
-export async function deleteShortUrl(shortCode: string): Promise<void> {
-  await UrlModel.deactivateUrl(shortCode);
+export async function deleteShortUrl(shortCode: string, workspaceKey?: string): Promise<void> {
+  if (!await UrlModel.deactivateUrl(shortCode, workspaceKey ? workspaceId(workspaceKey) : undefined)) throw new MissingLinkError('Link unavailable in this workspace');
   // Invalidate immediately — never serve a deactivated link from a stale
   // cache entry, even within the TTL window.
   await Cache.invalidate(shortCode);

@@ -45,8 +45,8 @@ export const resolvers = {
       );
       return toUrlPayload(record);
     },
-    deleteUrl: async (_: unknown, args: { shortCode: string }) => {
-      await ShortenerService.deleteShortUrl(args.shortCode);
+    deleteUrl: async (_: unknown, args: { shortCode: string; workspaceKey?: string }) => {
+      await ShortenerService.deleteShortUrl(args.shortCode, args.workspaceKey);
       return true;
     },
   },

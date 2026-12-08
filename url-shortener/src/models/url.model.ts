@@ -44,7 +44,7 @@ export async function shortCodeExists(shortCode: string): Promise<boolean> {
 export async function findUrlsByUser(userId: string, limit = 50, offset = 0): Promise<UrlRecord[]> {
   const result = await pool.query<UrlRecord>(
     `SELECT * FROM urls
-     WHERE user_id = $1
+     WHERE user_id = $1 AND is_active = true
      ORDER BY created_at DESC
      LIMIT $2 OFFSET $3`,
     [userId, limit, offset]
@@ -59,6 +59,11 @@ export async function incrementClickCount(shortCode: string): Promise<void> {
   );
 }
 
-export async function deactivateUrl(shortCode: string): Promise<void> {
-  await pool.query(`UPDATE urls SET is_active = false WHERE short_code = $1`, [shortCode]);
+export async function deactivateUrl(shortCode: string, workspaceKey?: string): Promise<boolean> {
+  const result = await pool.query(
+    `UPDATE urls SET is_active = false WHERE short_code = $1 AND is_active
+       AND (user_id IS NULL OR user_id NOT LIKE 'ws:%' OR user_id = $2)`,
+    [shortCode, workspaceKey ?? null]
+  );
+  return (result.rowCount ?? 0) > 0;
 }

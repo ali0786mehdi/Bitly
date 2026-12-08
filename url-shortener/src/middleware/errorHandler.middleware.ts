@@ -1,10 +1,14 @@
 import { Request, Response, NextFunction } from 'express';
-import { InvalidUrlError, ShortCodeCollisionError } from '../services/shortener.service';
+import { MissingLinkError, InvalidUrlError, ShortCodeCollisionError } from '../services/shortener.service';
 import { logger } from '../utils/logger';
 
 export function errorHandlerMiddleware() {
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   return (err: Error, req: Request, res: Response, next: NextFunction) => {
+    if (err instanceof MissingLinkError) {
+      res.status(404).json({ error: 'not_found', message: err.message });
+      return;
+    }
     if (err instanceof InvalidUrlError) {
       res.status(400).json({ error: 'invalid_url', message: err.message });
       return;

@@ -35,6 +35,6 @@ export const typeDefs = `#graphql
 
   type Mutation {
     createUrl(longUrl: String!, userId: String, expiresAt: String): Url!
-    deleteUrl(shortCode: String!): Boolean!
+    deleteUrl(shortCode: String!, workspaceKey: String): Boolean!
   }
 `;
