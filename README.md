@@ -8,6 +8,8 @@ Both a **REST API** and a **GraphQL API** are exposed side by side over the same
 
 ---
 
+For a Vercel frontend and separately hosted API and worker, see the [Vercel deployment guide](snip-app/README.md#deploy-the-website-to-vercel).
+
 ## Table of contents
 
 - [Why this architecture](#why-this-architecture)

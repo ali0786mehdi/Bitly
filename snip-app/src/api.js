@@ -52,13 +52,14 @@ async function apiFetch(path, options = {}) {
  * @param {string|null} [expiresAt] ISO-8601 string or null
  * @returns {Promise<{short_code: string, short_url: string, long_url: string, created_at: string, expires_at: string|null}>}
  */
-export async function createUrl(longUrl, expiresAt = null) {
+export async function createUrl(longUrl, expiresAt = null, alias) {
   return apiFetch("/api/urls", {
     method: "POST",
     headers: { "X-Workspace-Key": workspace },
     body: JSON.stringify({
       long_url: longUrl,
       expires_at: expiresAt,
+      alias,
     }),
   });
 }

@@ -6,6 +6,9 @@ import * as Cache from './cache.service';
 import { logger } from '../utils/logger';
 
 export class InvalidUrlError extends Error {}
+export class AliasTakenError extends Error {}
+
+const reservedAliases = new Set(["api", "assets", "favicon", "graphql", "health", "robots"]);
 export class ShortCodeCollisionError extends Error {}
 
 export class MissingLinkError extends Error {}
@@ -36,13 +39,18 @@ function assertValidLongUrl(longUrl: string): void {
 export async function createShortUrl(
   longUrl: string,
   userId: string | null = null,
-  expiresAt: Date | null = null
+  expiresAt: Date | null = null,
+  alias?: string
 ): Promise<UrlModel.UrlRecord> {
   assertValidLongUrl(longUrl);
   if (expiresAt && !(expiresAt.getTime() > Date.now())) throw new InvalidUrlError('Expiration must be in the future');
 
+  if (alias !== undefined && (
+    typeof alias !== 'string' || !/^[A-Za-z0-9]{4,16}$/.test(alias) || reservedAliases.has(alias.toLowerCase())
+  )) throw new InvalidUrlError('Use 4–16 letters or numbers and avoid reserved names');
+
   for (let attempt = 0; attempt < MAX_GENERATION_ATTEMPTS; attempt++) {
-    const shortCode = generateShortCode(env.shortCodeLength);
+    const shortCode = alias ?? generateShortCode(env.shortCodeLength);
     try {
       const record = await UrlModel.insertUrl(shortCode, longUrl, userId, expiresAt);
       // Write-through: populate the cache immediately so the first
@@ -54,6 +62,7 @@ export async function createShortUrl(
       return record;
     } catch (err: any) {
       if (err.code === '23505') {
+        if (alias) throw new AliasTakenError('This alias is already taken. Choose another.');
         // Postgres unique_violation on the primary key — collision, retry.
         logger.warn({ shortCode }, 'Short code collision, regenerating');
         continue;

@@ -32,8 +32,8 @@ export default defineConfig({
       // Short-code redirects — any single path-segment request that isn't
       // a Vite asset goes to the backend to trigger the 302 redirect.
       // We match the same pattern the backend uses: /:shortCode
-      // Only proxy if path looks like a short code (alphanumeric, 4-12 chars)
-      "^/[A-Za-z0-9]{4,12}$": {
+      // Only proxy if path looks like a short code (alphanumeric, 4–16 chars)
+      "^/[A-Za-z0-9]{4,16}$": {
         target: "http://localhost:4000",
         changeOrigin: true,
         secure: false,

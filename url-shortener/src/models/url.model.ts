@@ -45,7 +45,7 @@ export async function findUrlsByUser(userId: string, limit = 50, offset = 0): Pr
   const result = await pool.query<UrlRecord>(
     `SELECT * FROM urls
      WHERE user_id = $1 AND is_active = true
-     ORDER BY created_at DESC
+     ORDER BY created_at DESC, short_code DESC
      LIMIT $2 OFFSET $3`,
     [userId, limit, offset]
   );

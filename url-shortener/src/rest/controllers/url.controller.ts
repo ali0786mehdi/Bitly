@@ -6,7 +6,7 @@ import * as UrlModel from '../../models/url.model';
 
 export async function createUrl(req: Request, res: Response, next: NextFunction) {
   try {
-    const { long_url, user_id, expires_at } = req.body ?? {};
+    const { long_url, user_id, expires_at, alias } = req.body ?? {};
 
     if (!long_url || typeof long_url !== 'string') {
       res.status(400).json({ error: 'invalid_request', message: 'long_url is required' });
@@ -16,7 +16,7 @@ export async function createUrl(req: Request, res: Response, next: NextFunction)
     const expiresAt = expires_at ? new Date(expires_at) : null;
     const key = req.get('X-Workspace-Key');
     const owner = key ? ShortenerService.workspaceId(key) : user_id ?? null;
-    const record = await ShortenerService.createShortUrl(long_url, owner, expiresAt);
+    const record = await ShortenerService.createShortUrl(long_url, owner, expiresAt, alias);
 
     res.status(201).json({
       short_code: record.short_code,

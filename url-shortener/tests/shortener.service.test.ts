@@ -5,7 +5,7 @@ jest.mock('../src/config/redis', () => ({ redis: {} }));
 jest.mock('../src/models/url.model');
 jest.mock('../src/services/cache.service');
 
-import { createShortUrl, resolveShortCode, InvalidUrlError } from '../src/services/shortener.service';
+import { createShortUrl, resolveShortCode, AliasTakenError, InvalidUrlError } from '../src/services/shortener.service';
 
 const mockedUrlModel = UrlModel as jest.Mocked<typeof UrlModel>;
 const mockedCache = Cache as jest.Mocked<typeof Cache>;
@@ -36,6 +36,21 @@ describe('shortener.service', () => {
 
       expect(record.short_code).toBe('abc1234');
       expect(mockedCache.writeThrough).toHaveBeenCalledWith('abc1234', 'https://example.com');
+    });
+
+    it.each(['assets', 'HEALTH', 'too-long-for-this-alias', 'a-b!', 'ab'])(
+      'rejects invalid or reserved aliases (%s)',
+      async (alias) => {
+        await expect(createShortUrl('https://example.com', null, null, alias)).rejects.toThrow(InvalidUrlError);
+        expect(mockedUrlModel.insertUrl).not.toHaveBeenCalled();
+      }
+    );
+
+    it('uses the requested alias and reports a conflict without generating a replacement', async () => {
+      mockedUrlModel.insertUrl.mockRejectedValueOnce(Object.assign(new Error('duplicate'), { code: '23505' }));
+      await expect(createShortUrl('https://example.com', null, null, 'Portfolio2026')).rejects.toThrow(AliasTakenError);
+      expect(mockedUrlModel.insertUrl).toHaveBeenCalledTimes(1);
+      expect(mockedUrlModel.insertUrl).toHaveBeenCalledWith('Portfolio2026', 'https://example.com', null, null);
     });
 
     it('retries on a primary-key collision (Postgres error code 23505)', async () => {
