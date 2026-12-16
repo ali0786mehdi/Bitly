@@ -139,7 +139,7 @@ GET /aZ3kP1
    ▼
 Redis GET "url:aZ3kP1"
    │
-   ├── HIT  → return long_url immediately (sub-millisecond)
+   ├── HIT  → return long_url without a database read
    │
    └── MISS → SELECT long_url FROM urls WHERE short_code = 'aZ3kP1'
                 (indexed point lookup on the primary key)
@@ -154,7 +154,7 @@ Redis GET "url:aZ3kP1"
 This is the **cache-aside** pattern, implemented in [`cache.service.ts`](url-shortener/src/services/cache.service.ts) and [`shortener.service.ts`](url-shortener/src/services/shortener.service.ts):
 
 - **Cache-aside reads** — the application checks Redis first and only queries Postgres on a miss. If Redis itself is unavailable, the code degrades to "cache miss" and falls through to Postgres rather than failing the request — the cache is an optimization, never a dependency the redirect can't survive without.
-- **Write-through on creation** — when a short URL is created, it's written to Redis immediately (not just Postgres), so the very first redirect is already a cache hit instead of a guaranteed miss.
+- **Write-through on creation** applies to links without an expiry. Expiring links skip this cache write.
 - **Invalidation on delete** — deactivating a link calls `Cache.invalidate()` immediately, so a deleted link is never served from a stale cache entry even within its TTL window.
 - **Click logging never blocks the response** — see the next section. The redirect handler fires an async event and responds with the 302 immediately; it does not `await` the analytics write.
 
@@ -187,7 +187,7 @@ GET /aZ3kP1
 
 The `clicks` table is written at high volume and queried almost exclusively as "clicks for this short_code within this time range" — a textbook time-series access pattern. Migration `003_timescale_hypertable.sql`:
 
-- Converts `clicks` into a **hypertable**, auto-partitioned into weekly chunks. Each chunk (and its indexes) stays small enough to fit in memory, which is what keeps rollup queries fast even at billions of rows — instead of one enormous table and index, you get many small ones.
+- The `clicks` hypertable groups rows into weekly chunks so time-bounded queries can skip unrelated weeks.
 - Creates a **continuous aggregate** (`clicks_hourly`) that pre-computes hourly click counts by country/browser/device. The dashboard queries this materialized rollup instead of scanning raw click rows.
 - Adds a **retention policy** that drops raw click rows older than a year while keeping the hourly rollups forever.
 
@@ -208,7 +208,7 @@ Two algorithms are implemented in [`rateLimiter.service.ts`](url-shortener/src/s
 
 See [`001_create_urls_table.sql`](url-shortener/src/db/migrations/001_create_urls_table.sql) and [`002_create_clicks_table.sql`](url-shortener/src/db/migrations/002_create_clicks_table.sql) for the full reasoning in comments. Summary:
 
-- `urls.short_code` is the **primary key** — the redirect's only access pattern is an equality lookup on this column, so it gets a unique index automatically. At 7 base62 characters, that's 62⁷ ≈ 3.5 trillion possible codes, keeping the index shallow and collision probability negligible even at billions of rows.
+- PostgreSQL enforces uniqueness on `urls.short_code`. Seven base62 characters give 62⁷ possible codes. After one million independent draws, the chance of at least one collision is about 13.2% using the birthday approximation. The next draw still has only about a one-in-3.52-million chance of matching an existing code. The service tries up to five generated codes and reports a conflict immediately for a taken custom alias.
 - A secondary composite index on `(user_id, created_at DESC)` supports "list my links" — a different access pattern from the redirect hot path, kept as a separate index rather than overloading the primary key's index.
 - `clicks` is indexed as `(short_code, clicked_at DESC)` — every analytics query filters by short_code first, then a time range, so the index matches the query shape exactly.
 
@@ -320,7 +320,7 @@ npm test
 
 Unit tests mock the model/cache layers so they run without a live Postgres or Redis connection — fast, deterministic, and safe to run in CI. Coverage includes:
 
-- Short code generation: correct length, URL-safe alphabet, collision sanity check across 1,000 generations
+- Short code generation: correct length, URL-safe alphabet, length boundaries and a deterministic five-collision failure case
 - Malformed URL rejection before any database call
 - Write-through caching on creation, using the DB-confirmed short code (not the pre-insert local variable)
 - Collision retry logic on a simulated Postgres unique-violation (error code `23505`)
@@ -344,7 +344,7 @@ Run `npm run migrate` against a real (or Dockerized) Postgres instance before in
 
 - **Redis list as a queue, not Kafka/RabbitMQ** — simpler to run locally and sufficient for this scale of project. It's an at-least-once-ish, single-consumer-group queue: acceptable for analytics (losing an occasional click event under a Redis outage is a fine trade-off), not acceptable for anything that needs durability guarantees. See Roadmap.
 - **No ORM** — raw parameterized SQL in `models/`. At this project's core (a handful of tables, performance-sensitive queries), an ORM's abstraction cost isn't worth it, and hand-written SQL keeps the indexing story in the README honest and verifiable.
-- **Short codes generated randomly, not sequentially encoded from an auto-increment ID.** A sequential ID-to-base62 scheme (like some real short-URL systems use) makes URLs guessable/enumerable, leaking your total link volume and letting anyone iterate every link on the platform. Random generation costs a possible (rare, atomically handled) collision retry in exchange for non-enumerability.
+- **Short codes generated randomly, not sequentially encoded from an auto-increment ID.** A sequential ID-to-base62 scheme (like some real short-URL systems use) makes URLs guessable/enumerable, leaking your total link volume and letting anyone iterate every link on the platform. Random generation costs a possible (rare, atomically handled) collision retry in exchange to avoid sequential IDs.
 - **IP hashing instead of raw storage** — enough utility for rough analytics without holding onto raw client IPs.
 
 ---

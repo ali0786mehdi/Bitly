@@ -29,12 +29,8 @@ function assertValidLongUrl(longUrl: string): void {
 }
 
 /**
- * Creates a short URL. Retries on the rare collision (birthday-bound
- * probability at length 7 / 62 chars is astronomically low, but the code
- * handles it correctly rather than assuming it away) using an
- * INSERT ... ON CONFLICT check at the DB level as the final authority —
- * the DB's PRIMARY KEY constraint is what actually guarantees uniqueness,
- * this loop just avoids surfacing a 500 on the rare collision.
+ * The primary key decides uniqueness. Retry generated codes on a duplicate
+ * insert, but report a conflict for an alias the user explicitly requested.
  */
 export async function createShortUrl(
   longUrl: string,
@@ -79,7 +75,7 @@ export async function createShortUrl(
 /**
  * Cache-aside redirect lookup — the hot path this whole system is built
  * around. Order of operations:
- *   1. Check Redis. Hit -> return immediately, sub-millisecond.
+ *   1. Check Redis. Hit -> return without a database read.
  *   2. Miss -> query Postgres (indexed point lookup on short_code PK).
  *   3. Populate Redis for next time.
  *   4. Return the URL, or null if it genuinely doesn't exist / is inactive.

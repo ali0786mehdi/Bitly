@@ -11,9 +11,10 @@ describe('base62 short code generation', () => {
     expect(code).toMatch(/^[0-9a-zA-Z]+$/);
   });
 
-  it('generates distinct codes across many calls (collision sanity check)', () => {
-    const codes = new Set(Array.from({ length: 1000 }, () => generateShortCode(7)));
-    expect(codes.size).toBe(1000);
+  it('accepts both length boundaries and rejects overlong codes', () => {
+    expect(isValidShortCode('0')).toBe(true);
+    expect(isValidShortCode('A'.repeat(16))).toBe(true);
+    expect(isValidShortCode('A'.repeat(17))).toBe(false);
   });
 
   it('validates well-formed short codes', () => {

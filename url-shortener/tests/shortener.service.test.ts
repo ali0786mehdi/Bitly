@@ -5,7 +5,7 @@ jest.mock('../src/config/redis', () => ({ redis: {} }));
 jest.mock('../src/models/url.model');
 jest.mock('../src/services/cache.service');
 
-import { createShortUrl, resolveShortCode, AliasTakenError, InvalidUrlError } from '../src/services/shortener.service';
+import { createShortUrl, resolveShortCode, AliasTakenError, ShortCodeCollisionError, InvalidUrlError } from '../src/services/shortener.service';
 
 const mockedUrlModel = UrlModel as jest.Mocked<typeof UrlModel>;
 const mockedCache = Cache as jest.Mocked<typeof Cache>;
@@ -51,6 +51,15 @@ describe('shortener.service', () => {
       await expect(createShortUrl('https://example.com', null, null, 'Portfolio2026')).rejects.toThrow(AliasTakenError);
       expect(mockedUrlModel.insertUrl).toHaveBeenCalledTimes(1);
       expect(mockedUrlModel.insertUrl).toHaveBeenCalledWith('Portfolio2026', 'https://example.com', null, null);
+    });
+
+    it('stops after five collisions and never caches a failed insert', async () => {
+      for (let attempt = 0; attempt < 5; attempt++) {
+        mockedUrlModel.insertUrl.mockRejectedValueOnce({ code: '23505' });
+      }
+      await expect(createShortUrl('https://example.com')).rejects.toBeInstanceOf(ShortCodeCollisionError);
+      expect(mockedUrlModel.insertUrl).toHaveBeenCalledTimes(5);
+      expect(mockedCache.writeThrough).not.toHaveBeenCalled();
     });
 
     it('retries on a primary-key collision (Postgres error code 23505)', async () => {

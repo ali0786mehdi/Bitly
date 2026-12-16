@@ -1,9 +1,7 @@
 import { customAlphabet } from 'nanoid';
 
-// 62 characters: 0-9, a-z, A-Z. No ambiguous-looking separators, URL-safe
-// by construction. At length 7, that's 62^7 ≈ 3.5 trillion possible codes —
-// comfortably beyond "billions of links" before collision probability
-// becomes a real concern (see README for the birthday-bound math).
+// The database enforces uniqueness. Random codes can collide even with
+// 62^7 possible values, so the creation service retries duplicate inserts.
 const ALPHABET = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ';
 
 export function generateShortCode(length: number): string {
