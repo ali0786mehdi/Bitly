@@ -1,0 +1,33 @@
+name: Build Snip and test rate limiting against Redis
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - run: npm ci && npm run build && npm test
+        working-directory: url-shortener
+        env:
+          REDIS_URL: redis://127.0.0.1:6379
+      - run: npm ci && npm run build
+        working-directory: snip-app
