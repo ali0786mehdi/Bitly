@@ -51,7 +51,7 @@ Everything in this repo is built around those two decisions.
 | Cache                    | Redis (ioredis)                      | Sub-millisecond reads, atomic Lua scripting for rate limiting |
 | Primary datastore        | PostgreSQL                            | ACID guarantees for the URL mapping table (source of truth) |
 | Analytics datastore       | PostgreSQL + TimescaleDB extension (optional) | Hypertables + continuous aggregates make time-series rollups fast at scale; falls back to plain Postgres if Timescale isn't installed |
-| Queue                    | Redis list (LPUSH/RPOP)               | Simple, fast, good enough to decouple the redirect from analytics writes. See [Roadmap](#roadmap) for Kafka as a production upgrade |
+| Queue                    | Redis list (LPUSH + leases)               | Simple, fast, good enough to decouple the redirect from analytics writes. See [Roadmap](#roadmap) for Kafka as a production upgrade |
 | Containerization          | Docker + Docker Compose               | One command to bring up Postgres, Redis, the API, and the worker |
 
 ---
@@ -169,7 +169,7 @@ GET /aZ3kP1
   │
   ├─ resolve URL (cache-aside)
   ├─ LPUSH click event to Redis  ──────►  loop:
-  │    (fire-and-forget, not awaited)       RPOP batch of events (500 at a time)
+  │    (fire-and-forget, not awaited)       Reserve up to 500 events
   │                                          BEGIN transaction
   └─ 302 redirect (already returned)         INSERT each click into `clicks`
                                               batch UPDATE click_count per short_code
@@ -177,7 +177,7 @@ GET /aZ3kP1
                                              (poll again in 1s)
 ```
 
-- The **queue** is a Redis list. The redirect path does one `LPUSH` (microseconds) and moves on — it never waits on a database write.
+- The **queue** is a Redis list. The redirect path does one `LPUSH` and moves on — it never waits on a database write.
 - The **worker** ([`analyticsAggregator.worker.ts`](url-shortener/src/workers/analyticsAggregator.worker.ts)) runs as its own process (`npm run worker`, or the `worker` service in `docker-compose.yml`), polling the queue and batch-writing to Postgres. Because it's a separate process, it scales independently — if the queue backs up under load, run more worker replicas without touching the API tier at all.
 - **User agent parsing** (browser, OS, device type) happens in the worker via `ua-parser-js`, not in the request path.
 - **Country resolution** reads a geo header set by a CDN/edge layer (e.g. `CF-IPCountry` from Cloudflare, or the equivalent from your CDN) — see [`analytics.service.ts`](url-shortener/src/services/analytics.service.ts). No GeoIP database lookup happens synchronously in the request path.
@@ -265,7 +265,7 @@ curl -L http://localhost:4000/aZ3kP1x
 
 | Method | Path                          | Description |
 |--------|--------------------------------|--------------|
-| `POST` | `/api/urls`                    | Create a short URL. Body: `{ long_url, user_id?, expires_at? }` |
+| `POST` | `/api/urls`                    | Create a short URL. Body: `{ long_url, user_id?, expires_at?, alias? }` |
 | `GET`  | `/api/urls/:shortCode`         | Look up the long URL for a short code (JSON, no redirect) |
 | `DELETE` | `/api/urls/:shortCode`       | Deactivate a short URL and invalidate its cache entry |
 | `GET`  | `/api/users/:userId/urls`      | List a user's short URLs (paginated via `?limit=&offset=`) |
@@ -308,7 +308,7 @@ See [`.env.example`](url-shortener/.env.example) for the full list with defaults
 | `REDIS_URL` | Redis connection string |
 | `CACHE_TTL_SECONDS` | How long a redirect stays cached before falling back to the DB on next read |
 | `RATE_LIMIT_CAPACITY` / `RATE_LIMIT_REFILL_PER_SEC` | Token bucket parameters |
-| `SHORT_CODE_LENGTH` | Length of generated short codes (default 7) |
+| `SHORT_CODE_LENGTH` | Generated code length, 1–16 (default 7) |
 
 ---
 
@@ -333,7 +333,7 @@ Run `npm run migrate` against a real (or Dockerized) Postgres instance before in
 
 ## Horizontal scaling & CDN notes
 
-- **The API and worker are stateless.** Neither holds any state outside Redis/Postgres, so scaling out is just running more replicas: `docker compose up --scale api=3 --scale worker=2`. Put a load balancer in front of the API replicas; nothing in the app needs sticky sessions.
+- **Running replicas.** The supplied Compose file binds host port 4000 to one API container. To run multiple API replicas, move the host port binding to a reverse proxy and route requests to containers on the internal network. Workers do not publish a host port.
 - **Rate limiting is correct under horizontal scaling** because the token bucket state lives in Redis, not in-process memory — every replica sees the same bucket for a given IP.
 - **CDN integration**: in production, put a CDN in front of the redirect route. Two things matter: (1) most CDNs can cache a `302` response for a short TTL, serving repeat hits to the same short link without even reaching your API — configure this per your CDN's edge-caching rules; (2) your CDN's geo header (`CF-IPCountry`, `X-Vercel-IP-Country`, or equivalent) is what populates the `country` field in analytics — set the header name expected in [`url.controller.ts`](url-shortener/src/rest/controllers/url.controller.ts) to match your actual CDN provider.
 - **Database connection pooling**: `PG_POOL_MAX` caps connections per instance — as you add API/worker replicas, make sure `replicas × PG_POOL_MAX` stays under your Postgres server's `max_connections`, or put a connection pooler (PgBouncer) in front of Postgres.
@@ -342,7 +342,7 @@ Run `npm run migrate` against a real (or Dockerized) Postgres instance before in
 
 ## Design decisions & trade-offs
 
-- **Redis list as a queue, not Kafka/RabbitMQ** — simpler to run locally and sufficient for this scale of project. It's an at-least-once-ish, single-consumer-group queue: acceptable for analytics (losing an occasional click event under a Redis outage is a fine trade-off), not acceptable for anything that needs durability guarantees. See Roadmap.
+- **Retrying analytics writes.** Redis leases a batch for 30 seconds. A worker that loses its lease can leave the same batch available for another attempt. The [worker](url-shortener/src/workers/analyticsAggregator.worker.ts) records the batch ID and its clicks in one PostgreSQL transaction. A retry after commit sees the receipt and skips the inserts. A failed initial enqueue can still lose a click.
 - **No ORM** — raw parameterized SQL in `models/`. At this project's core (a handful of tables, performance-sensitive queries), an ORM's abstraction cost isn't worth it, and hand-written SQL keeps the indexing story in the README honest and verifiable.
 - **Short codes generated randomly, not sequentially encoded from an auto-increment ID.** A sequential ID-to-base62 scheme (like some real short-URL systems use) makes URLs guessable/enumerable, leaking your total link volume and letting anyone iterate every link on the platform. Random generation costs a possible (rare, atomically handled) collision retry in exchange to avoid sequential IDs.
 - **IP hashing instead of raw storage** — enough utility for rough analytics without holding onto raw client IPs.
@@ -356,7 +356,7 @@ Ideas for extending this beyond the current implementation:
 - [ ] Swap the Redis-list queue for Kafka when you need durable, replayable click events across multiple downstream consumers (analytics, fraud detection, etc. — not just the one aggregator)
 - [ ] Real GeoIP resolution (MaxMind GeoLite2) as a fallback for requests that arrive without a CDN geo header
 - [x] Responsive link creation, workspace library and per-link analytics dashboard
-- [ ] Custom short codes/vanity URLs (`POST /api/urls` with a user-supplied `short_code`)
+- [x] Custom aliases via `POST /api/urls` with `alias` (4–16 letters or digits, excluding reserved names)
 - [ ] API key auth for the creation/deletion endpoints instead of the current open `user_id` field
 
 ---

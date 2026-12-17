@@ -10,6 +10,12 @@ function required(name: string, fallback?: string): string {
   return value;
 }
 
+const lengthText = required('SHORT_CODE_LENGTH', '7');
+// The redirect validator and urls.short_code both allow at most 16 characters.
+if (!/^(?:[1-9]|1[0-6])$/.test(lengthText)) {
+  throw new Error('SHORT_CODE_LENGTH must be an integer from 1 to 16');
+}
+
 export const env = {
   port: parseInt(required('PORT', '4000'), 10),
   nodeEnv: required('NODE_ENV', 'development'),
@@ -24,5 +30,5 @@ export const env = {
   rateLimitCapacity: parseInt(required('RATE_LIMIT_CAPACITY', '100'), 10),
   rateLimitRefillPerSec: parseInt(required('RATE_LIMIT_REFILL_PER_SEC', '10'), 10),
 
-  shortCodeLength: parseInt(required('SHORT_CODE_LENGTH', '7'), 10),
+  shortCodeLength: Number(lengthText),
 };

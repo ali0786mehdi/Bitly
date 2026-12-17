@@ -1,3 +1,4 @@
+import * as codes from '../src/utils/base62';
 import * as UrlModel from '../src/models/url.model';
 import * as Cache from '../src/services/cache.service';
 
@@ -16,6 +17,17 @@ describe('shortener.service', () => {
   });
 
   describe('createShortUrl', () => {
+    it('skips generated codes that would shadow an application route', async () => {
+      const generate = jest.spyOn(codes, 'generateShortCode').mockReturnValue('GraphQL');
+      try {
+        await expect(createShortUrl('https://example.org')).rejects.toThrow(ShortCodeCollisionError);
+        expect(generate).toHaveBeenCalledTimes(5);
+        expect(mockedUrlModel.insertUrl).not.toHaveBeenCalled();
+      } finally {
+        generate.mockRestore();
+      }
+    });
+
     it('rejects a malformed long URL before touching the database', async () => {
       await expect(createShortUrl('not-a-url')).rejects.toThrow(InvalidUrlError);
       expect(mockedUrlModel.insertUrl).not.toHaveBeenCalled();

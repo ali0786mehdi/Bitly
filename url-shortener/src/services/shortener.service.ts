@@ -47,6 +47,7 @@ export async function createShortUrl(
 
   for (let attempt = 0; attempt < MAX_GENERATION_ATTEMPTS; attempt++) {
     const shortCode = alias ?? generateShortCode(env.shortCodeLength);
+    if (reservedAliases.has(shortCode.toLowerCase())) continue;
     try {
       const record = await UrlModel.insertUrl(shortCode, longUrl, userId, expiresAt);
       // Write-through: populate the cache immediately so the first
