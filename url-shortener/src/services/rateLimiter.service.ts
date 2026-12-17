@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { redis } from '../config/redis';
 import { env } from '../config/env';
 
@@ -75,35 +76,33 @@ export async function checkTokenBucket(
   };
 }
 
-/**
- * Sliding window log: keeps exact timestamps in a Redis sorted set and
- * counts requests within the trailing window. More memory-heavy than
- * token bucket, but gives you an exact count with no burst allowance —
- * useful for stricter limits like "max 5 short URLs created per minute
- * per account" where you don't want any burst tolerance at all.
- */
+// Pruning, counting and inserting must run together. A pipeline alone
+// lets concurrent callers both observe the last available slot.
+const WINDOW_SCRIPT = `
+local key = KEYS[1]
+local limit = tonumber(ARGV[1])
+local window = tonumber(ARGV[2])
+local clock = redis.call('TIME')
+local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
+redis.call('ZREMRANGEBYSCORE', key, '-inf', now - window * 1000)
+local count = redis.call('ZCARD', key)
+if count >= limit then return {0, 0} end
+redis.call('ZADD', key, now, ARGV[3])
+redis.call('EXPIRE', key, window)
+return {1, limit - count - 1}
+`;
+
 export async function checkSlidingWindowLog(
   identifier: string,
   maxRequests: number,
   windowSeconds: number
 ): Promise<RateLimitResult> {
-  const key = `ratelimit:swl:${identifier}`;
-  const now = Date.now();
-  const windowStart = now - windowSeconds * 1000;
-
-  const pipeline = redis.pipeline();
-  pipeline.zremrangebyscore(key, 0, windowStart);
-  pipeline.zcard(key);
-  const results = await pipeline.exec();
-
-  const currentCount = (results?.[1]?.[1] as number) ?? 0;
-
-  if (currentCount >= maxRequests) {
-    return { allowed: false, remainingTokens: 0 };
+  if (!Number.isSafeInteger(maxRequests) || maxRequests < 1 ||
+      !Number.isSafeInteger(windowSeconds) || windowSeconds < 1) {
+    throw new RangeError('Limit and window must be positive integers');
   }
-
-  await redis.zadd(key, now, `${now}-${Math.random()}`);
-  await redis.expire(key, windowSeconds);
-
-  return { allowed: true, remainingTokens: maxRequests - currentCount - 1 };
+  const [allowed, remainingTokens] = await redis.eval(
+    WINDOW_SCRIPT, 1, `ratelimit:swl:${identifier}`, maxRequests, windowSeconds, randomUUID()
+  ) as [number, number];
+  return { allowed: allowed === 1, remainingTokens };
 }
