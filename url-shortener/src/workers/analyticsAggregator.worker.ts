@@ -47,8 +47,8 @@ async function processBatch(): Promise<number> {
 async function writeEvents(client: PoolClient, events: ClickEvent[]) {
   for (const event of events) {
     await client.query(
-      `INSERT INTO clicks (short_code, country, city, browser, device_type, os, referrer, ip_hash)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+      `INSERT INTO clicks (short_code, country, city, browser, device_type, os, referrer, ip_hash, clicked_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, COALESCE($9::timestamptz, now()))`,
       [
         event.short_code,
         event.country,
@@ -58,6 +58,7 @@ async function writeEvents(client: PoolClient, events: ClickEvent[]) {
         event.os,
         event.referrer,
         event.ip_hash,
+        event.clicked_at ?? null,
       ]
     );
   }
@@ -65,12 +66,15 @@ async function writeEvents(client: PoolClient, events: ClickEvent[]) {
   // Batch-increment click_count per short_code rather than one UPDATE
   // per event, so a burst of clicks on the same link doesn't serialize
   // on row locks.
-  const counts = events.reduce<Record<string, number>>((acc, e) => {
-    acc[e.short_code] = (acc[e.short_code] ?? 0) + 1;
-    return acc;
-  }, {});
-
-  for (const [shortCode, count] of Object.entries(counts)) {
+  // Map has no inherited object properties (valid aliases include
+  // constructor and toString). Sort only the unique codes so concurrent
+  // workers acquire URL row locks in a consistent order.
+  const counts = new Map<string, number>();
+  for (const event of events) {
+    counts.set(event.short_code, (counts.get(event.short_code) ?? 0) + 1);
+  }
+  for (const shortCode of [...counts.keys()].sort()) {
+    const count = counts.get(shortCode)!;
     await client.query(
       `UPDATE urls SET click_count = click_count + $2 WHERE short_code = $1`,
       [shortCode, count]

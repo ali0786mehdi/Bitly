@@ -13,3 +13,20 @@ From this directory run `npm ci`, `npm run build` and `npm test`. The unit tests
 3. The [analytics service](src/services/analytics.service.ts) leases a batch to the [worker](src/workers/analyticsAggregator.worker.ts). A database receipt prevents a committed batch being counted again on retry.
 
 No throughput benchmark is published here. A redirect can succeed while an enqueue fails, so the analytics dashboard can undercount visits.
+
+
+## Real analytics storage regression tests
+
+GitHub Actions creates disposable PostgreSQL and Redis services and runs the existing migrations, then tests the actual worker, including expired-lease reclaim, repeated receipt processing, valid aliases that match JavaScript object properties, and delayed click timestamps.
+
+For an isolated local test setup with PostgreSQL database `snip_analytics_test` and a disposable Redis instance using DB 15:
+
+```sh
+export NODE_ENV=test
+export DATABASE_URL=postgres://test:test@127.0.0.1:5432/snip_analytics_test
+export REDIS_URL=redis://127.0.0.1:6379/15
+npm run migrate
+RUN_ANALYTICS_INTEGRATION=1 npm test -- --runTestsByPath tests/analyticsStorage.integration.test.ts
+```
+
+Never run these tests against a shared queue. The suite rejects nonlocal endpoints and refuses an existing queue or pre-existing test aliases. No schema change is required for timestamp preservation.
