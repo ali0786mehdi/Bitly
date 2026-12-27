@@ -14,7 +14,7 @@ For a Vercel frontend and separately hosted API and worker, see the [Vercel depl
 
 - [Creating a link](url-shortener/src/services/shortener.service.ts) accepts HTTP and HTTPS targets. A custom alias takes 4–16 letters or digits. Generated codes default to seven characters. The database enforces uniqueness. The service tries up to five generated candidates, while an occupied custom alias returns a conflict.
 - [Redirects](url-shortener/src/rest/controllers/url.controller.ts) return a 302 for an active link. Expiring links skip cache writes. Deletion attempts to invalidate the cache. If invalidation fails, a cached destination can remain available until its TTL expires.
-- [Click processing](url-shortener/README.md) runs asynchronously. Try visiting a link with the worker stopped, then restart the worker and watch for the update. Failed enqueues can leave gaps.
+- [Click processing](url-shortener/README.md) runs asynchronously. Try visiting a link with the worker stopped, then restart the worker and watch for the update. Failed enqueues can leave gaps. New click events keep their capture timestamp when the worker catches up after a delay. Historical queued events without timestamps use PostgreSQL insertion time. Request metadata is bounded to the database schema, and aliases such as constructor and toString are counted correctly. Batch retries use the same durable receipt so committed events are not counted again.
 - [Rate limiting](url-shortener/src/services/rateLimiter.service.ts) uses a token bucket on the request path. The alternative sliding window uses a Redis sorted set. Its Lua script removes expired entries, counts requests and reserves a slot in one operation.
 
 ## What to test
@@ -24,7 +24,8 @@ From `url-shortener/`, run `npm ci`, `npm run build` and `npm test`. See the [ba
 | Question | Evidence |
 | --- | --- |
 | What if a code already exists? | [Collision and alias tests](url-shortener/tests/shortener.service.test.ts) |
-| Can a retried batch count twice? | [Worker retry tests](url-shortener/tests/analyticsRetry.test.ts) |
+| Can a retried batch count twice? | [Worker retry tests](url-shortener/tests/analyticsRetry.test.ts) and [real PostgreSQL/Redis tests](url-shortener/tests/analyticsStorage.integration.test.ts) |
+| What happens to delayed clicks and oversized metadata? | [Metadata tests](url-shortener/tests/analyticsMetadata.test.ts) and [real worker tests](url-shortener/tests/analyticsStorage.integration.test.ts) |
 | Can concurrent requests take the same last slot? | [Sliding window test](url-shortener/tests/slidingWindow.test.ts) |
 
 ## Limits

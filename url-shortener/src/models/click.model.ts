@@ -2,6 +2,8 @@ import { pool } from '../config/database';
 
 export interface ClickEvent {
   short_code: string;
+  /** ISO event time; optional for legacy queued events. */
+  clicked_at?: string;
   country: string | null;
   city: string | null;
   browser: string | null;
@@ -13,8 +15,8 @@ export interface ClickEvent {
 
 export async function insertClick(event: ClickEvent): Promise<void> {
   await pool.query(
-    `INSERT INTO clicks (short_code, country, city, browser, device_type, os, referrer, ip_hash)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+    `INSERT INTO clicks (short_code, country, city, browser, device_type, os, referrer, ip_hash, clicked_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, COALESCE($9::timestamptz, now()))`,
     [
       event.short_code,
       event.country,
@@ -24,6 +26,7 @@ export async function insertClick(event: ClickEvent): Promise<void> {
       event.os,
       event.referrer,
       event.ip_hash,
+      event.clicked_at ?? null,
     ]
   );
 }

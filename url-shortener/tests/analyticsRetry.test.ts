@@ -32,3 +32,22 @@ test('a previously committed batch is acknowledged without repeating its writes'
   expect(query).toHaveBeenLastCalledWith('COMMIT');
   expect(acknowledgeClickBatch).toHaveBeenCalledWith('batch');
 });
+
+test('valid prototype-named aliases aggregate numerically and lock in sorted order', async () => {
+  (reserveClickBatch as jest.Mock).mockResolvedValue({ id: 'batch', events: [
+    { short_code: 'toString' }, { short_code: 'constructor' }, { short_code: 'constructor' },
+  ] });
+  query.mockResolvedValue({ rowCount: 1 });
+  await processBatch();
+  const updates = query.mock.calls.filter(([sql]) => sql.includes('UPDATE urls'));
+  expect(updates.map(([, params]) => params)).toEqual([['constructor', 2], ['toString', 1]]);
+});
+
+test('worker preserves queued event time in the SQL insert', async () => {
+  const clicked_at = '2026-01-01T10:00:00.000Z';
+  (reserveClickBatch as jest.Mock).mockResolvedValue({ id: 'batch', events: [{ short_code: 'abc', clicked_at }] });
+  query.mockResolvedValue({ rowCount: 1 });
+  await processBatch();
+  const insert = query.mock.calls.find(([sql]) => sql.includes('INSERT INTO clicks'));
+  expect(insert[1][8]).toBe(clicked_at);
+});

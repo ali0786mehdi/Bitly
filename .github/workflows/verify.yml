@@ -1,4 +1,4 @@
-name: Build Snip and test rate limiting against Redis
+name: Build Snip and test Redis and PostgreSQL behavior
 on:
   push:
     branches: [main]
@@ -11,6 +11,19 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     services:
+      postgres:
+        image: postgres:15-alpine
+        env:
+          POSTGRES_USER: test
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: snip_analytics_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U test -d snip_analytics_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
       redis:
         image: redis:7-alpine
         ports:
@@ -29,5 +42,15 @@ jobs:
         working-directory: url-shortener
         env:
           REDIS_URL: redis://127.0.0.1:6379
+      - name: Verify analytics worker against disposable PostgreSQL and Redis
+        working-directory: url-shortener
+        env:
+          NODE_ENV: test
+          DATABASE_URL: postgres://test:test@127.0.0.1:5432/snip_analytics_test
+          REDIS_URL: redis://127.0.0.1:6379/15
+          RUN_ANALYTICS_INTEGRATION: '1'
+        run: |
+          npm run migrate
+          npm test -- --runTestsByPath tests/analyticsStorage.integration.test.ts
       - run: npm ci && npm run build
         working-directory: snip-app
