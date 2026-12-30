@@ -113,12 +113,6 @@ export async function acknowledgeClickBatch(id: string): Promise<void> {
 }
 
 export async function getDashboardData(shortCode: string, days: number) {
-  const [byCountry, byBrowser, byDevice, overTime] = await Promise.all([
-    ClickModel.getClicksByCountry(shortCode, days),
-    ClickModel.getClicksByBrowser(shortCode, days),
-    ClickModel.getClicksByDevice(shortCode, days),
-    ClickModel.getClicksOverTime(shortCode, days),
-  ]);
-
-  return { shortCode, days, byCountry, byBrowser, byDevice, overTime };
+  const stats = await ClickModel.getClickStats(shortCode, days);
+  return { shortCode, days, ...stats };
 }

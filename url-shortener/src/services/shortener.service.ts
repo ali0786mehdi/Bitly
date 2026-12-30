@@ -50,6 +50,7 @@ export async function createShortUrl(
     if (reservedAliases.has(shortCode.toLowerCase())) continue;
     try {
       const record = await UrlModel.insertUrl(shortCode, longUrl, userId, expiresAt);
+      pending.delete(record.short_code);
       // Write-through: populate the cache immediately so the first
       // redirect is a hit, not a guaranteed miss. Use record.short_code
       // (not the local `shortCode` var) so the cache key always matches
@@ -73,36 +74,36 @@ export async function createShortUrl(
   );
 }
 
-/**
- * Cache-aside redirect lookup — the hot path this whole system is built
- * around. Order of operations:
- *   1. Check Redis. Hit -> return without a database read.
- *   2. Miss -> query Postgres (indexed point lookup on short_code PK).
- *   3. Populate Redis for next time.
- *   4. Return the URL, or null if it genuinely doesn't exist / is inactive.
- */
+// Only share pending work within this process. Never retain misses or errors.
+const pending = new Map<string, Promise<string | null>>();
+
 export async function resolveShortCode(shortCode: string): Promise<string | null> {
   if (!isValidShortCode(shortCode)) return null;
 
   const cached = await Cache.get(shortCode);
-  if (cached !== null) {
-    return cached;
+  if (cached !== null) return cached;
+
+  const existing = pending.get(shortCode);
+  if (existing) return existing;
+
+  const lookup: Promise<string | null> = UrlModel.findUrlByShortCode(shortCode).then(async record => {
+    // A local deletion may have invalidated this read while Postgres was busy.
+    if (!record || pending.get(shortCode) !== lookup) return null;
+    if (record.expires_at) return record.expires_at.getTime() > Date.now() ? record.long_url : null;
+
+    await Cache.set(shortCode, record.long_url);
+    return record.long_url;
+  });
+  pending.set(shortCode, lookup);
+  try {
+    return await lookup;
+  } finally {
+    if (pending.get(shortCode) === lookup) pending.delete(shortCode);
   }
-
-  const record = await UrlModel.findUrlByShortCode(shortCode);
-  if (!record) return null;
-
-  if (record.expires_at && record.expires_at < new Date()) {
-    return null;
-  }
-
-  if (!record.expires_at) await Cache.set(shortCode, record.long_url);
-  return record.long_url;
 }
 
 export async function deleteShortUrl(shortCode: string, workspaceKey?: string): Promise<void> {
   if (!await UrlModel.deactivateUrl(shortCode, workspaceKey ? workspaceId(workspaceKey) : undefined)) throw new MissingLinkError('Link unavailable in this workspace');
-  // Invalidate immediately — never serve a deactivated link from a stale
-  // cache entry, even within the TTL window.
+  pending.delete(shortCode);
   await Cache.invalidate(shortCode);
 }

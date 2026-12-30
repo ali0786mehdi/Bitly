@@ -112,4 +112,23 @@ suite('analytics worker against PostgreSQL and Redis', () => {
     expect(byCountry.IN).toBe(raw.clicked_at);
     expect(Date.parse(byCountry.US)).toBeGreaterThanOrEqual(before - 1000);
   });
+
+  test('dashboard ranks counts numerically and includes anonymous clicks in hourly totals', async () => {
+    const code = 'stats' + randomUUID().slice(0, 8);
+    aliases.push(code);
+    await pool.query(
+      `INSERT INTO clicks (short_code, country, browser, device_type, clicked_at)
+       SELECT $1, CASE WHEN i <= 10 THEN 'IN' WHEN i <= 19 THEN 'US' END,
+              'Firefox', 'mobile', now() - CASE WHEN i <= 10 THEN interval '3 hours' ELSE interval '1 hour' END
+       FROM generate_series(1, 20) AS i`, [code]);
+    const data = await service.getDashboardData(code, 1);
+    expect(data.byCountry).toEqual([
+      { dimension_value: 'IN', click_count: '10' },
+      { dimension_value: 'US', click_count: '9' },
+    ]);
+    expect(data.byBrowser).toEqual([{ dimension_value: 'Firefox', click_count: '20' }]);
+    expect(data.byDevice).toEqual([{ dimension_value: 'mobile', click_count: '20' }]);
+    expect(data.overTime.map(row => row.click_count)).toEqual(['10', '10']);
+    expect(data.overTime[0].bucket.getTime()).toBeLessThan(data.overTime[1].bucket.getTime());
+  });
 });

@@ -36,62 +36,41 @@ export interface ClicksByDimensionRow {
   click_count: string;
 }
 
-export async function getClicksByCountry(shortCode: string, days: number): Promise<ClicksByDimensionRow[]> {
-  const result = await pool.query<ClicksByDimensionRow>(
-    `SELECT country AS dimension_value, count(*)::text AS click_count
-     FROM clicks
-     WHERE short_code = $1
-       AND clicked_at >= now() - ($2 || ' days')::interval
-       AND country IS NOT NULL
-     GROUP BY country
-     ORDER BY click_count DESC`,
-    [shortCode, days]
-  );
-  return result.rows;
-}
-
-export async function getClicksByBrowser(shortCode: string, days: number): Promise<ClicksByDimensionRow[]> {
-  const result = await pool.query<ClicksByDimensionRow>(
-    `SELECT browser AS dimension_value, count(*)::text AS click_count
-     FROM clicks
-     WHERE short_code = $1
-       AND clicked_at >= now() - ($2 || ' days')::interval
-       AND browser IS NOT NULL
-     GROUP BY browser
-     ORDER BY click_count DESC`,
-    [shortCode, days]
-  );
-  return result.rows;
-}
-
-export async function getClicksByDevice(shortCode: string, days: number): Promise<ClicksByDimensionRow[]> {
-  const result = await pool.query<ClicksByDimensionRow>(
-    `SELECT device_type AS dimension_value, count(*)::text AS click_count
-     FROM clicks
-     WHERE short_code = $1
-       AND clicked_at >= now() - ($2 || ' days')::interval
-       AND device_type IS NOT NULL
-     GROUP BY device_type
-     ORDER BY click_count DESC`,
-    [shortCode, days]
-  );
-  return result.rows;
-}
-
 export interface ClicksOverTimeRow {
   bucket: Date;
   click_count: string;
 }
 
-export async function getClicksOverTime(shortCode: string, days: number): Promise<ClicksOverTimeRow[]> {
-  const result = await pool.query<ClicksOverTimeRow>(
-    `SELECT date_trunc('hour', clicked_at) AS bucket, count(*)::text AS click_count
+interface AggregateRow {
+  country: string | null;
+  browser: string | null;
+  device_type: string | null;
+  bucket: Date | null;
+  click_count: string;
+}
+
+export async function getClickStats(shortCode: string, days: number) {
+  // One snapshot and one pool client for all four breakdowns. Each grouping
+  // set supplies one column. Null metadata still contributes to hourly totals.
+  const { rows } = await pool.query<AggregateRow>(
+    `SELECT country, browser, device_type, date_trunc('hour', clicked_at) AS bucket,
+            count(*)::text AS click_count
      FROM clicks
-     WHERE short_code = $1
-       AND clicked_at >= now() - ($2 || ' days')::interval
-     GROUP BY bucket
-     ORDER BY bucket ASC`,
+     WHERE short_code = $1 AND clicked_at >= now() - ($2 || ' days')::interval
+     GROUP BY GROUPING SETS ((country), (browser), (device_type), (date_trunc('hour', clicked_at)))
+     ORDER BY bucket ASC, count(*) DESC, country, browser, device_type`,
     [shortCode, days]
   );
-  return result.rows;
+
+  const byCountry: ClicksByDimensionRow[] = [];
+  const byBrowser: ClicksByDimensionRow[] = [];
+  const byDevice: ClicksByDimensionRow[] = [];
+  const overTime: ClicksOverTimeRow[] = [];
+  for (const { country, browser, device_type, bucket, click_count } of rows) {
+    if (bucket !== null) overTime.push({ bucket, click_count });
+    else if (country !== null) byCountry.push({ dimension_value: country, click_count });
+    else if (browser !== null) byBrowser.push({ dimension_value: browser, click_count });
+    else if (device_type !== null) byDevice.push({ dimension_value: device_type, click_count });
+  }
+  return { byCountry, byBrowser, byDevice, overTime };
 }
