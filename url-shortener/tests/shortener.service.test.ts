@@ -6,7 +6,7 @@ jest.mock('../src/config/redis', () => ({ redis: {} }));
 jest.mock('../src/models/url.model');
 jest.mock('../src/services/cache.service');
 
-import { createShortUrl, resolveShortCode, AliasTakenError, ShortCodeCollisionError, InvalidUrlError } from '../src/services/shortener.service';
+import { deleteShortUrl, createShortUrl, resolveShortCode, AliasTakenError, ShortCodeCollisionError, InvalidUrlError } from '../src/services/shortener.service';
 
 const mockedUrlModel = UrlModel as jest.Mocked<typeof UrlModel>;
 const mockedCache = Cache as jest.Mocked<typeof Cache>;
@@ -96,6 +96,44 @@ describe('shortener.service', () => {
   });
 
   describe('resolveShortCode', () => {
+    const link = {
+      short_code: 'burst01', long_url: 'https://example.com', user_id: null,
+      created_at: new Date(), expires_at: null, is_active: true, click_count: '0',
+    };
+
+    it('shares a cold lookup across 100 simultaneous requests and isolates other codes', async () => {
+      mockedCache.get.mockResolvedValue(null);
+      mockedUrlModel.findUrlByShortCode.mockResolvedValueOnce(link).mockResolvedValueOnce(null);
+      const burst = Array.from({ length: 100 }, () => resolveShortCode(link.short_code));
+      expect(await Promise.all([...burst, resolveShortCode('other01')]))
+        .toEqual([...Array(100).fill(link.long_url), null]);
+      expect(mockedUrlModel.findUrlByShortCode).toHaveBeenCalledTimes(2);
+      expect(mockedCache.set).toHaveBeenCalledTimes(1);
+    });
+
+    it('retries after an error or miss and never caches expiring links', async () => {
+      mockedCache.get.mockResolvedValue(null);
+      mockedUrlModel.findUrlByShortCode.mockRejectedValueOnce(new Error('offline'))
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({ ...link, expires_at: new Date(Date.now() + 60000) });
+      await expect(resolveShortCode(link.short_code)).rejects.toThrow('offline');
+      expect(await resolveShortCode(link.short_code)).toBeNull();
+      expect(await resolveShortCode(link.short_code)).toBe(link.long_url);
+      expect(mockedCache.set).not.toHaveBeenCalled();
+    });
+
+    it('does not refill Redis from a read overtaken by local deletion', async () => {
+      mockedCache.get.mockResolvedValue(null);
+      let finish!: (record: UrlModel.UrlRecord) => void;
+      mockedUrlModel.findUrlByShortCode.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+      mockedUrlModel.deactivateUrl.mockResolvedValueOnce(true);
+      const reading = resolveShortCode(link.short_code);
+      await deleteShortUrl(link.short_code);
+      finish(link);
+      expect(await reading).toBeNull();
+      expect(mockedCache.set).not.toHaveBeenCalled();
+    });
+
     it('returns the cached value without hitting the database on a cache hit', async () => {
       mockedCache.get.mockResolvedValueOnce('https://cached-example.com');
 
